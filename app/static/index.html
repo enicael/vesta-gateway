@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vesta — sua casa responde</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="brand">
+      <div class="ring" aria-hidden="true"><span>⌂</span></div>
+      <div>
+        <p class="eyebrow">PROJETO VESTA</p>
+        <h1>Sua casa responde.</h1>
+        <p class="subtitle">Muse pensa. Vesta executa. A casa responde.</p>
+      </div>
+    </header>
+
+    <section id="login-view" class="card narrow" hidden>
+      <h2>Entrar</h2>
+      <p class="muted">Acesso do dono da casa.</p>
+      <form id="login-form">
+        <label>Usuário
+          <input id="login-username" autocomplete="username" required>
+        </label>
+        <label>Senha
+          <input id="login-password" type="password" autocomplete="current-password" required>
+        </label>
+        <button class="primary" type="submit">Entrar</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="app-view" hidden>
+      <div class="toolbar card">
+        <div>
+          <strong id="whoami"></strong>
+          <span id="broker-state" class="pill"></span>
+        </div>
+        <button id="logout" type="button">Sair</button>
+      </div>
+
+      <section class="card">
+        <div class="section-title">
+          <div>
+            <h2>Suas Vestas</h2>
+            <p class="muted">Estado reportado pela unidade e confirmado pelo canal dela.</p>
+          </div>
+        </div>
+        <div id="devices" class="devices"></div>
+        <p id="devices-empty" class="empty" hidden>Nenhuma Vesta vinculada ainda. Vincule a primeira abaixo.</p>
+      </section>
+
+      <section class="grid">
+        <form id="bind-form" class="card">
+          <h2>Vincular unidade</h2>
+          <p class="muted">O vínculo aqui autoriza esta conta no gateway. A credencial MQTT da unidade continua sendo criada e revogada no broker.</p>
+          <label>Identificador da Vesta
+            <input id="bind-device-id" placeholder="vesta-abc123" pattern="vesta-[0-9a-f]{6}" required>
+          </label>
+          <label>Nome na casa
+            <input id="bind-display-name" placeholder="Vesta da sala" maxlength="80" required>
+          </label>
+          <button class="primary" type="submit">Vincular</button>
+          <p id="bind-error" class="error" role="alert"></p>
+        </form>
+
+        <article class="card next-step">
+          <p class="eyebrow">PRÓXIMA ETAPA</p>
+          <h2>Aparelhos da casa</h2>
+          <p>A descoberta de Xbox, Chromecast, Fire TV e câmeras é a Etapa 3 e ainda não foi feita. Esta tela não inventa aparelhos: quando a Vesta reportar nomes e tipos, eles aparecem aqui. Endereços da rede da casa ficam dentro da Vesta.</p>
+        </article>
+      </section>
+    </section>
+
+    <footer>Produto independente em desenvolvimento. Não é um produto oficial da Meta, do Facebook ou do WhatsApp.</footer>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

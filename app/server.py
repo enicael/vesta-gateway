@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .config import Config
+from .db import Database
+from .gateway import GatewayError, GatewayService
+from .mqtt_client import MqttClient
+from .security import SessionSigner
+
+LOG = logging.getLogger("vesta_gateway.http")
+STATIC_DIR = Path(__file__).with_name("static")
+MAX_BODY_BYTES = 16_384
+SESSION_COOKIE = "vesta_session"
+
+
+class Application:
+    def __init__(self, config: Config, service: GatewayService):
+        self.config = config
+        self.service = service
+        self.sessions = SessionSigner(config.session_secret, config.session_ttl_seconds)
+        self._login_attempts: dict[str, deque[float]] = defaultdict(deque)
+        self._login_lock = threading.Lock()
+
+    def login_allowed(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._login_lock:
+            attempts = self._login_attempts[key]
+            while attempts and attempts[0] < now - 300:
+                attempts.popleft()
+            return len(attempts) < 10
+
+    def record_login_failure(self, key: str) -> None:
+        with self._login_lock:
+            self._login_attempts[key].append(time.monotonic())
+
+
+def make_handler(app: Application):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "VestaGateway/0.1"
+
+        def log_message(self, format: str, *args) -> None:
+            LOG.info("%s - %s", self.client_address[0], format % args)
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
+
+        def _dispatch(self, method: str) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                if method == "GET" and path in {"/", "/index.html"}:
+                    self._send_static("index.html", "text/html; charset=utf-8")
+                    return
+                if method == "GET" and path == "/static/app.js":
+                    self._send_static("app.js", "text/javascript; charset=utf-8")
+                    return
+                if method == "GET" and path == "/static/styles.css":
+                    self._send_static("styles.css", "text/css; charset=utf-8")
+                    return
+                if method == "GET" and path == "/healthz":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "service": "vesta-gateway",
+                            "mqtt_connected": app.service.mqtt_connected,
+                        },
+                    )
+                    return
+                if path.startswith("/api/"):
+                    self._api(method, path)
+                    return
+                self._send_error_json(404, "not_found", "rota nao encontrada")
+            except GatewayError as exc:
+                self._send_error_json(exc.status, exc.code, exc.message)
+            except BrokenPipeError:
+                pass
+            except Exception:
+                LOG.exception("erro interno atendendo %s %s", method, path)
+                self._send_error_json(500, "internal_error", "erro interno do gateway")
+
+        def _api(self, method: str, path: str) -> None:
+            if method == "POST" and path == "/api/login":
+                self._login()
+                return
+
+            session_token, session = self._require_session()
+            if method == "GET" and path == "/api/me":
+                self._send_json(
+                    200,
+                    {
+                        "username": session["username"],
+                        "csrf_token": app.sessions.csrf_token(session_token),
+                        "mqtt_connected": app.service.mqtt_connected,
+                    },
+                )
+                return
+
+            if method == "POST":
+                self._require_csrf(session_token)
+
+            owner_id = int(session["uid"])
+            if method == "POST" and path == "/api/logout":
+                self._read_json_body(required=False)
+                self._send_json(
+                    200,
+                    {"ok": True},
+                    extra_headers=[("Set-Cookie", self._cookie("", max_age=0))],
+                )
+                return
+            if method == "GET" and path == "/api/devices":
+                self._send_json(200, {"devices": app.service.list_devices(owner_id)})
+                return
+            if method == "POST" and path == "/api/devices":
+                body = self._read_json_body()
+                device = app.service.bind_device(
+                    owner_id,
+                    str(body.get("device_id", "")),
+                    str(body.get("display_name", "")),
+                )
+                self._send_json(201, {"device": device})
+                return
+
+            match = re.fullmatch(r"/api/devices/(vesta-[0-9a-f]{6})/(revoke|commands)", path)
+            if match:
+                device_id, action = match.groups()
+                if method == "POST" and action == "revoke":
+                    self._read_json_body(required=False)
+                    self._send_json(
+                        200, {"device": app.service.revoke_device(owner_id, device_id)}
+                    )
+                    return
+                if method == "GET" and action == "commands":
+                    self._send_json(
+                        200,
+                        {"commands": app.service.list_commands(owner_id, device_id)},
+                    )
+                    return
+                if method == "POST" and action == "commands":
+                    body = self._read_json_body()
+                    command = app.service.create_command(
+                        owner_id, device_id, str(body.get("command", ""))
+                    )
+                    status = 202 if command["status"] not in {
+                        "success",
+                        "unverified",
+                        "failed",
+                        "timeout",
+                        "rejected",
+                        "duplicate",
+                    } else 200
+                    self._send_json(status, {"command": command})
+                    return
+
+            match = re.fullmatch(r"/api/commands/([A-Za-z0-9._:-]+)", path)
+            if method == "GET" and match:
+                self._send_json(
+                    200, {"command": app.service.get_command(owner_id, match.group(1))}
+                )
+                return
+
+            self._send_error_json(404, "not_found", "rota da API nao encontrada")
+
+        def _login(self) -> None:
+            body = self._read_json_body()
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            key = f"{self.client_address[0]}:{username.lower()}"
+            if not app.login_allowed(key):
+                self._send_error_json(
+                    429, "too_many_attempts", "muitas tentativas; aguarde alguns minutos"
+                )
+                return
+            user = app.service.authenticate(username, password)
+            if user is None:
+                app.record_login_failure(key)
+                self._send_error_json(401, "invalid_credentials", "usuario ou senha invalidos")
+                return
+            token = app.sessions.create(user["id"], user["username"])
+            self._send_json(
+                200,
+                {
+                    "username": user["username"],
+                    "csrf_token": app.sessions.csrf_token(token),
+                    "mqtt_connected": app.service.mqtt_connected,
+                },
+                extra_headers=[
+                    ("Set-Cookie", self._cookie(token, max_age=app.config.session_ttl_seconds))
+                ],
+            )
+
+        def _cookie(self, value: str, max_age: int) -> str:
+            parts = [
+                f"{SESSION_COOKIE}={value}",
+                "Path=/",
+                f"Max-Age={max_age}",
+                "HttpOnly",
+                "SameSite=Lax",
+            ]
+            if app.config.cookie_secure:
+                parts.append("Secure")
+            return "; ".join(parts)
+
+        def _require_session(self) -> tuple[str, dict]:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            morsel = cookie.get(SESSION_COOKIE)
+            token = morsel.value if morsel else ""
+            session = app.sessions.verify(token) if token else None
+            if session is None:
+                raise GatewayError(401, "unauthorized", "login necessario")
+            return token, session
+
+        def _require_csrf(self, session_token: str) -> None:
+            supplied = self.headers.get("X-CSRF-Token", "")
+            if not app.sessions.verify_csrf(session_token, supplied):
+                raise GatewayError(403, "invalid_csrf", "token CSRF invalido")
+
+        def _read_json_body(self, required: bool = True) -> dict:
+            length_raw = self.headers.get("Content-Length", "0")
+            try:
+                length = int(length_raw)
+            except ValueError:
+                raise GatewayError(400, "invalid_body", "Content-Length invalido")
+            if length < 0 or length > MAX_BODY_BYTES:
+                raise GatewayError(413, "body_too_large", "corpo da requisicao grande demais")
+            raw = self.rfile.read(length) if length else b""
+            if not raw:
+                if required:
+                    raise GatewayError(400, "invalid_json", "JSON obrigatorio")
+                return {}
+            content_type = self.headers.get("Content-Type", "")
+            if "application/json" not in content_type:
+                raise GatewayError(415, "unsupported_media_type", "use application/json")
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise GatewayError(400, "invalid_json", "JSON invalido")
+            if not isinstance(body, dict):
+                raise GatewayError(400, "invalid_json", "o corpo deve ser um objeto JSON")
+            return body
+
+        def _send_static(self, filename: str, content_type: str) -> None:
+            path = STATIC_DIR / filename
+            data = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self._common_headers(content_type, len(data))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(
+            self,
+            status: int,
+            payload: dict,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            self.send_response(status)
+            self._common_headers("application/json; charset=utf-8", len(data))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in extra_headers or []:
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_error_json(self, status: int, code: str, message: str) -> None:
+            self._send_json(status, {"error": code, "message": message})
+
+        def _common_headers(self, content_type: str, length: int) -> None:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(length))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+                "form-action 'self'; frame-ancestors 'none'",
+            )
+
+    return Handler
+
+
+def build_application(config: Config) -> tuple[Application, MqttClient | None, Database]:
+    db = Database(config.database_path)
+    service = GatewayService(config, db)
+    mqtt_client = None
+    if config.mqtt_enabled:
+        mqtt_client = MqttClient(
+            host=config.mqtt_host,
+            port=config.mqtt_port,
+            username=config.mqtt_username,
+            password=config.mqtt_password,
+            client_id=config.mqtt_client_id,
+            subscriptions=["vesta/+/resp", "vesta/+/availability"],
+            on_message=service.handle_mqtt_message,
+        )
+        service.set_publisher(mqtt_client)
+    return Application(config, service), mqtt_client, db
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    config = Config.from_env()
+    app, mqtt_client, _db = build_application(config)
+
+    stop_event = threading.Event()
+
+    def sweeper() -> None:
+        while not stop_event.wait(5):
+            try:
+                app.service.expire_stale_commands()
+            except Exception:
+                LOG.exception("falha expirando comandos antigos")
+
+    threading.Thread(target=sweeper, name="vesta-command-sweeper", daemon=True).start()
+    if mqtt_client:
+        mqtt_client.start()
+
+    server = ThreadingHTTPServer((config.host, config.port), make_handler(app))
+    LOG.info("vesta-gateway ouvindo em %s:%s", config.host, config.port)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
+        if mqtt_client:
+            mqtt_client.stop()
+
+
+if __name__ == "__main__":
+    main()

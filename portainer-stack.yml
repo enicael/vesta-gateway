@@ -1,0 +1,48 @@
+# Stack para colar no Portainer depois que a imagem vesta-gateway:latest
+# existir no servidor ou num registry acessivel por ele.
+# Publica 8080 direto na faixa liberada; alternativa HTTPS via NPM no README.
+# As quatro variaveis abaixo entram no ambiente da stack, nunca neste arquivo.
+services:
+  vesta-gateway:
+    image: vesta-gateway:latest
+    container_name: vesta-gateway
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      DATABASE_PATH: "/data/vesta-gateway.db"
+      VESTA_OWNER_USERNAME: "${VESTA_OWNER_USERNAME:?defina VESTA_OWNER_USERNAME}"
+      VESTA_OWNER_PASSWORD_HASH: "${VESTA_OWNER_PASSWORD_HASH:?defina VESTA_OWNER_PASSWORD_HASH}"
+      VESTA_SESSION_SECRET: "${VESTA_SESSION_SECRET:?defina VESTA_SESSION_SECRET}"
+      VESTA_COOKIE_SECURE: "false"  # acesso direto HTTP na porta liberada; ver aviso no README
+      VESTA_MQTT_ENABLED: "true"
+      VESTA_MQTT_HOST: "vesta-mqtt"
+      VESTA_MQTT_PORT: "1883"
+      VESTA_MQTT_USERNAME: "vesta-gateway"
+      VESTA_MQTT_PASSWORD: "${VESTA_MQTT_PASSWORD:?defina VESTA_MQTT_PASSWORD}"
+      VESTA_MQTT_CLIENT_ID: "vesta-gateway"
+      VESTA_COMMAND_TTL_SECONDS: "120"
+      VESTA_COMMAND_TIMEOUT_MS: "10000"
+    ports:
+      - "8080:8080"  # faixa liberada 8000-9443; nao colide com 8000/9000/9443, 8883, 80/81/443
+    volumes:
+      - vesta_gateway_data:/data
+    networks:
+      - vesta_net
+      - infra_net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  vesta_gateway_data:
+
+networks:
+  vesta_net:
+    external: true
+  infra_net:
+    external: true
