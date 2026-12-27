@@ -262,3 +262,6 @@ footer { color: #7f96aa; text-align: center; font-size: 13px; padding: 10px; }
 .fire-state.authorization, .fire-state.unverified { color: #fde68a; border-color: rgba(251,191,36,.5); }
 .fire-state.timeout, .fire-state.failed { color: #fecdd3; border-color: rgba(251,113,133,.5); }
 .fire-state.waiting { color: #bae6fd; }
+
+/* --- Etapa 5: abrir aplicativo no Fire TV Stick --- */
+.fire-apps { margin-top: 12px; }

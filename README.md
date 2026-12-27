@@ -6,9 +6,9 @@ conhece endereços dos aparelhos da casa e só publica comandos da lista
 fechada do protocolo.
 
 Comandos executáveis: `system.status`, `device.discover`,
-`device.presence` (Etapa 3) e a primeira ação sobre aparelho da Etapa 4,
-`device.wake` e `device.power.on`, só para o alvo fechado
-`fire-tv-stick`. Desligar (`device.power.off`) e `firmware.update`
+`device.presence` (Etapa 3), a primeira ação sobre aparelho da Etapa 4,
+`device.wake` e `device.power.on`, e abrir aplicativo pelo nome da
+Etapa 5, `device.app.open`, só para o alvo fechado `fire-tv-stick`. Desligar (`device.power.off`) e `firmware.update`
 continuam não implementados e são recusados com erro claro, nunca
 fingidos.
 
@@ -55,15 +55,31 @@ fingidos.
   duplicado): IP, MAC, SSID, hostname, endereço do aparelho ou campo
   extra não persistem nem aparecem, inclusive em eventos e na leitura da
   API, que re-limpa o que estiver no banco.
+- Abrir aplicativo (Etapa 5): botões "Abrir Prime Video" e "Abrir
+  Paramount" no cartão da unidade. O aplicativo é o da tabela fixa do
+  firmware, passado de forma tipada em `params.app` como única chave
+  (`prime-video` ou `paramount`; o gateway só envia o valor canônico,
+  nunca nome livre, pacote ou apelido). Corpo da API só aceita
+  `command`, `target`, `action` e `app`; aplicativo/alvo fora da lista
+  e campo extra são recusados com 422 e nada é publicado. Echo Dot
+  continua bloqueado, sem tentativa. Sucesso só aparece como confirmado
+  com `app_opened` e `state_confirmed` da placa; sem isso é
+  `unverified` com `app_open_not_confirmed` ("sem confirmação de
+  abertura"), e duplicado ambíguo continua exigindo conferir o estado
+  real. A resposta persistida é allowlist (alvo fechado, aplicativo,
+  `app_opened`, `state_confirmed`, duplicado): endereço da casa ou
+  campo extra não persistem nem aparecem.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
 ## Envelope publicado
 
-Formato do envelope do firmware (Etapas 2 a 4). Comandos sem ação levam
+Formato do envelope do firmware (Etapas 2 a 5). Comandos sem ação levam
 `params` vazio; ação no Fire TV Stick leva só a ação tipada, por exemplo
 `"command": "device.wake", "target": "fire-tv-stick",
-"params": {"action": "wake"}`:
+"params": {"action": "wake"}`; abrir aplicativo leva só o aplicativo
+tipado, `"command": "device.app.open", "target": "fire-tv-stick",
+"params": {"app": "prime-video"}`:
 
 ```json
 {
@@ -107,7 +123,8 @@ python3 -m unittest discover -s tests -v
 
 Os testes cobrem envelope, ida e volta simulada de `system.status`,
 descoberta/presença com resposta simulada e limpeza de endereço da casa,
-acordar/navegar no Fire TV Stick com alvo e ação fechados, autorização
+acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
+aplicativo com tabela fechada e confirmação de abertura, autorização
 pendente honesta, remoção do IP, duplicado ambíguo, unidade
 desconhecida/revogada, comandos fechados, migração do banco,
 login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.

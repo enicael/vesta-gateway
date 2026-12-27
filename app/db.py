@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS commands (
     command TEXT NOT NULL,
     target TEXT NOT NULL,
     action TEXT,
+    app TEXT,
     status TEXT NOT NULL,
     reason TEXT,
     ambiguous INTEGER NOT NULL DEFAULT 0,
@@ -105,8 +106,9 @@ class Database:
                 ("reported_devices_state", "TEXT"),
                 ("reported_devices_command", "TEXT"),
             ),
-            # Etapa 4: ação tipada do comando (wake, up, select, ...).
-            "commands": (("action", "TEXT"),),
+            # Etapa 4: ação tipada (wake, up, select, ...). Etapa 5:
+            # aplicativo tipado do device.app.open (prime-video, paramount).
+            "commands": (("action", "TEXT"), ("app", "TEXT")),
         }
         for table, columns in additions.items():
             existing = {

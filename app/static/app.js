@@ -66,7 +66,18 @@ const fireActionLabels = {
   home: "home",
 };
 
+// Etapa 5: aplicativos fechados do Fire TV Stick, os mesmos da tabela
+// do firmware. O portal só manda comando + alvo fechado + aplicativo.
+const fireAppLabels = {
+  "prime-video": "Prime Video",
+  paramount: "Paramount",
+};
+
 function commandLabel(command) {
+  if (command.command === "device.app.open") {
+    const app = fireAppLabels[command.app] || command.app || "aplicativo";
+    return `Fire Stick · abrir ${app}`;
+  }
   if (["device.wake", "device.power.on"].includes(command.command)) {
     const action = fireActionLabels[command.action] || command.action || "acordar";
     return `Fire Stick · ${action}`;
@@ -87,6 +98,25 @@ function fireState(command) {
   const data = command.response_data || {};
   if (["queued", "sent", "received", "processing"].includes(command.status)) {
     return { kind: "waiting", text: "Comando enviado, aguardando a confirmação da Vesta…" };
+  }
+  if (command.command === "device.app.open") {
+    const app = fireAppLabels[command.app] || "aplicativo";
+    if (
+      command.status === "success" &&
+      data.app_opened === true &&
+      data.state_confirmed === true
+    ) {
+      return { kind: "success", text: `Confirmado pela Vesta: o ${app} abriu e o estado foi conferido.` };
+    }
+    if (command.status === "success") {
+      return { kind: "unverified", text: `A Vesta respondeu sucesso, mas sem a confirmação completa de que o ${app} abriu. Confira a TV antes de confiar.` };
+    }
+    if (
+      command.status === "unverified" &&
+      command.reason === "app_open_not_confirmed"
+    ) {
+      return { kind: "unverified", text: `Sem confirmação completa de que o ${app} abriu. Confira a TV e tente de novo se precisar.` };
+    }
   }
   if (command.status === "success" && data.state_confirmed === true) {
     return { kind: "success", text: "Confirmado pela Vesta: o Fire Stick respondeu e o estado foi conferido." };
@@ -120,6 +150,12 @@ function fireState(command) {
 
 function commandStatusLabel(command) {
   const data = command.response_data || {};
+  if (
+    command.status === "unverified" &&
+    command.reason === "app_open_not_confirmed"
+  ) {
+    return "sem confirmação de abertura";
+  }
   if (
     command.status === "unverified" &&
     (command.reason === "adb_authorization_required" || data.authorization_required === true)
@@ -205,7 +241,7 @@ function deviceCard(device) {
     ["device.discover", "device.presence"].includes(command.command) &&
     ["queued", "sent", "received", "processing"].includes(command.status));
   const fireCommands = commands.filter((command) =>
-    ["device.wake", "device.power.on"].includes(command.command));
+    ["device.wake", "device.power.on", "device.app.open"].includes(command.command));
   const fireBusy = fireCommands.some((command) =>
     ["queued", "sent", "received", "processing"].includes(command.status));
   const fire = fireState(fireCommands[0]);
@@ -249,6 +285,10 @@ function deviceCard(device) {
       <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
       <div class="actions">
         <button class="primary" data-action="fire-wake" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>${fireBusy ? "Aguardando confirmação…" : "Acordar Fire Stick"}</button>
+      </div>
+      <div class="actions fire-apps">
+        <button data-action="fire-app" data-app="prime-video" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Prime Video</button>
+        <button data-action="fire-app" data-app="paramount" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Paramount</button>
       </div>
       <div class="remote" role="group" aria-label="Teclas de navegação do Fire Stick">
         <button class="key-up" data-action="fire-key" data-key="up" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Cima">↑</button>
@@ -525,6 +565,16 @@ $("#devices").addEventListener("click", async (event) => {
       await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: "POST",
         body: { command: "device.wake", target: "fire-tv-stick", action: "wake" },
+      });
+    }
+    if (button.dataset.action === "fire-app") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: {
+          command: "device.app.open",
+          target: "fire-tv-stick",
+          app: button.dataset.app,
+        },
       });
     }
     if (button.dataset.action === "fire-key") {
