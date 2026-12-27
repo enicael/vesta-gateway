@@ -5,10 +5,12 @@ porteiro entre a conta do dono e a Vesta. Ele não é proxy genérico, não
 conhece endereços dos aparelhos da casa e só publica comandos da lista
 fechada do protocolo.
 
-Comandos executáveis: `system.status`, `device.discover` e
-`device.presence` (Etapa 3). Ação sobre aparelho (`device.wake`,
-`device.power.on/off`) continua não implementada e é recusada com erro
-claro, nunca fingida.
+Comandos executáveis: `system.status`, `device.discover`,
+`device.presence` (Etapa 3) e a primeira ação sobre aparelho da Etapa 4,
+`device.wake` e `device.power.on`, só para o alvo fechado
+`fire-tv-stick`. Desligar (`device.power.off`) e `firmware.update`
+continuam não implementados e são recusados com erro claro, nunca
+fingidos.
 
 ## O que ele faz
 
@@ -36,12 +38,32 @@ claro, nunca fingida.
 - Frontend com botão "Procurar aparelhos", "Conferir presença", lista
   reportada e mapa com estados honestos: confirmado aceso, provável
   tracejado, simulado âmbar, Echo fechado rosa, nada acendendo sem report.
+- Fire TV Stick (Etapa 4): botão "Acordar Fire Stick" e teclas de
+  navegação (direcionais, confirmar, voltar, home) no cartão da unidade.
+  As ações são as da tabela fixa do firmware, passadas de forma tipada em
+  `params.action` (`wake`, `up`, `down`, `left`, `right`, `select`,
+  `back`, `home`; `ok`/`confirm` normalizam para `select`). Sem alvo
+  livre, sem payload livre, sem shell: corpo da API só aceita `command`,
+  `target` e `action`, e alvo/ação fora da lista são recusados com 422.
+  `device.power.on` é só acordar; navegação vai por `device.wake`.
+  Sucesso só aparece como confirmado com `state_confirmed` da placa;
+  autorização pendente na TV aparece como "aguardando autorização na TV"
+  (`unverified` com `adb_authorization_required`), falta de resposta como
+  "sem resposta no prazo" e duplicado ambíguo continua exigindo conferir
+  o estado real, nunca virando sucesso. A resposta persistida é allowlist
+  (alvo fechado, ação, `state_confirmed`, autorização pendente,
+  duplicado): IP, MAC, SSID, hostname, endereço do aparelho ou campo
+  extra não persistem nem aparecem, inclusive em eventos e na leitura da
+  API, que re-limpa o que estiver no banco.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
 ## Envelope publicado
 
-Formato do envelope do firmware Etapa 2:
+Formato do envelope do firmware (Etapas 2 a 4). Comandos sem ação levam
+`params` vazio; ação no Fire TV Stick leva só a ação tipada, por exemplo
+`"command": "device.wake", "target": "fire-tv-stick",
+"params": {"action": "wake"}`:
 
 ```json
 {
@@ -85,9 +107,10 @@ python3 -m unittest discover -s tests -v
 
 Os testes cobrem envelope, ida e volta simulada de `system.status`,
 descoberta/presença com resposta simulada e limpeza de endereço da casa,
-remoção do IP, duplicado ambíguo, unidade desconhecida/revogada, comandos
-fechados, migração do banco, login/CSRF/vínculo por HTTP e cliente MQTT
-contra um broker falso local.
+acordar/navegar no Fire TV Stick com alvo e ação fechados, autorização
+pendente honesta, remoção do IP, duplicado ambíguo, unidade
+desconhecida/revogada, comandos fechados, migração do banco,
+login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.
 
 ## Subida no servidor
 

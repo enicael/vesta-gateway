@@ -24,25 +24,83 @@ ALLOWED_COMMANDS = {
     "device.power.off",
     "firmware.update",
 }
-IMPLEMENTED_COMMANDS = {"system.status", "device.discover", "device.presence"}
+IMPLEMENTED_COMMANDS = {
+    "system.status",
+    "device.discover",
+    "device.presence",
+    "device.wake",
+    "device.power.on",
+}
 # Alvos fechados por comando: nenhum parâmetro de fora vira endereço, porta
 # ou payload livre. Os alvos de descoberta/presença são os que o firmware
-# Etapa 3 (0.3.0-stage3) espera no envelope.
+# Etapa 3 (0.3.0-stage3) espera no envelope; na Etapa 4 (0.4.0-stage4) o
+# único alvo de ação é o Fire TV Stick, resolvido dentro da casa.
 COMMAND_TARGETS = {
     "system.status": {"self"},
     "device.discover": {"lan"},
     "device.presence": {"all", "tomada-simulada", "echo-dot"},
+    "device.wake": {"fire-tv-stick"},
+    "device.power.on": {"fire-tv-stick"},
 }
 DEFAULT_TARGETS = {
     "system.status": "self",
     "device.discover": "lan",
     "device.presence": "all",
+    "device.wake": "fire-tv-stick",
+    "device.power.on": "fire-tv-stick",
 }
-# Presença é reconfirmação rápida; descoberta tem teto próprio no firmware,
-# sempre menor que o timeout do envelope.
+# Ações fechadas da Etapa 4, passadas de forma tipada em params.action.
+# É a mesma tabela fixa do firmware: acordar e navegar. Nada de shell,
+# tecla arbitrária ou texto livre. ok/confirm são apelidos de select e
+# são normalizados antes de publicar. device.power.on é só acordar;
+# navegação vai por device.wake com a ação tipada.
+FIRE_TV_ACTIONS = {
+    "wake",
+    "up",
+    "down",
+    "left",
+    "right",
+    "select",
+    "back",
+    "home",
+}
+ACTION_ALIASES = {"ok": "select", "confirm": "select"}
+COMMAND_ACTIONS = {
+    "device.wake": FIRE_TV_ACTIONS,
+    "device.power.on": {"wake"},
+}
+DEFAULT_ACTIONS = {
+    "device.wake": "wake",
+    "device.power.on": "wake",
+}
+DEVICE_ACTION_COMMANDS = set(COMMAND_ACTIONS)
+# Motivos conhecidos de ação em aparelho. Fora desta lista, o motivo da
+# resposta não persiste: texto livre do aparelho/rede não vira registro
+# no servidor (poderia carregar endereço ou nome da rede da casa).
+KNOWN_DEVICE_ACTION_REASONS = {
+    "adb_authorization_required",
+    "adb_not_authorized",
+    "adb_connect_failed",
+    "adb_connection_failed",
+    "adb_timeout",
+    "device_not_found",
+    "device_unreachable",
+    "state_not_confirmed",
+    "wake_not_confirmed",
+    "duplicate_after_ambiguous_interruption",
+    "device_offline",
+    "broker_unavailable",
+    "gateway_no_final_response",
+    "publish_ack_not_confirmed",
+    "reason_redacted",
+}
+# Presença é reconfirmação rápida; descoberta e ação no Fire TV têm teto
+# próprio no firmware, sempre menor que o timeout do envelope.
 COMMAND_TIMEOUTS_MS = {
     "device.discover": 10_000,
     "device.presence": 6_000,
+    "device.wake": 15_000,
+    "device.power.on": 15_000,
 }
 # Validade curta, sempre abaixo do teto de 300 s que o firmware rejeita.
 MAX_COMMAND_TTL_SECONDS = 120
@@ -305,6 +363,67 @@ def clean_reported_devices(data: Any) -> list[dict] | None:
     return cleaned
 
 
+def normalize_action(command: str, action: Any) -> str | None:
+    """Ação tipada e fechada do comando, ou None se o comando não tem ação.
+
+    Levanta GatewayError para ação fora da tabela, ação em comando que não
+    aceita ação, ou tipo errado. Apelidos ok/confirm viram select.
+    """
+    allowed = COMMAND_ACTIONS.get(command)
+    if allowed is None:
+        if action is not None:
+            raise GatewayError(
+                422, "unknown_action", "este comando nao aceita acao"
+            )
+        return None
+    if action is None:
+        return DEFAULT_ACTIONS[command]
+    if not isinstance(action, str):
+        raise GatewayError(422, "unknown_action", "acao fora da lista fechada")
+    normalized = ACTION_ALIASES.get(action.strip().lower(), action.strip().lower())
+    if normalized not in allowed:
+        raise GatewayError(422, "unknown_action", "acao fora da lista fechada")
+    return normalized
+
+
+def clean_device_action_reason(reason: Any) -> str | None:
+    if reason is None:
+        return None
+    if isinstance(reason, str) and reason in KNOWN_DEVICE_ACTION_REASONS:
+        return reason
+    return "reason_redacted"
+
+
+def clean_device_action_data(
+    action: str | None, raw_data: Any, reason: str | None
+) -> dict:
+    """Allowlist estrita da resposta de ação no Fire TV Stick.
+
+    Só alvo fechado, ação tipada, confirmação de estado e os marcadores de
+    autorização pendente/duplicado. IP, MAC, SSID, hostname, endereço ADB
+    ou qualquer campo extra morrem aqui, antes de persistir ou expor.
+    """
+    data: dict[str, Any] = {"target": "fire-tv-stick"}
+    if action in FIRE_TV_ACTIONS:
+        data["action"] = action
+    if isinstance(raw_data, dict):
+        if isinstance(raw_data.get("state_confirmed"), bool):
+            data["state_confirmed"] = raw_data["state_confirmed"]
+        if (
+            raw_data.get("authorization_required") is True
+            or reason == "adb_authorization_required"
+        ):
+            data["authorization_required"] = True
+        if raw_data.get("ambiguous") is True:
+            data["ambiguous"] = True
+        original = raw_data.get("original_status")
+        if isinstance(original, str) and original in RESPONSE_STATES:
+            data["original_status"] = original
+    elif reason == "adb_authorization_required":
+        data["authorization_required"] = True
+    return data
+
+
 def build_envelope(
     device_id: str,
     command: str,
@@ -313,9 +432,11 @@ def build_envelope(
     now: int | None = None,
     command_id: str | None = None,
     target: str | None = None,
+    action: str | None = None,
 ) -> dict[str, Any]:
-    """Envelope exato aceito pelo firmware (Etapas 2 e 3)."""
+    """Envelope exato aceito pelo firmware (Etapas 2, 3 e 4)."""
     issued = now_epoch() if now is None else now
+    normalized_action = normalize_action(command, action)
     return {
         "version": PROTOCOL_VERSION,
         "command_id": command_id or f"cmd-{secrets.token_hex(12)}",
@@ -324,7 +445,7 @@ def build_envelope(
         "target": target or DEFAULT_TARGETS.get(command, "self"),
         "timeout_ms": timeout_ms,
         "expires_at": issued + min(ttl_seconds, MAX_COMMAND_TTL_SECONDS),
-        "params": {},
+        "params": {"action": normalized_action} if normalized_action else {},
     }
 
 
@@ -453,7 +574,9 @@ class GatewayService:
         last_status = None
         if row["last_status_json"]:
             try:
-                last_status = json.loads(row["last_status_json"])
+                # Re-limpa na leitura, igual à lista reportada: banco antigo
+                # ou editado à mão não expõe endereço da casa pela API.
+                last_status = sanitize(json.loads(row["last_status_json"]))
             except json.JSONDecodeError:
                 last_status = None
         reported_devices: list[dict] = []
@@ -487,7 +610,12 @@ class GatewayService:
         }
 
     def create_command(
-        self, owner_id: int, device_id: str, command: str, target: str | None = None
+        self,
+        owner_id: int,
+        device_id: str,
+        command: str,
+        target: str | None = None,
+        action: str | None = None,
     ) -> dict:
         if command not in ALLOWED_COMMANDS:
             raise GatewayError(422, "unknown_command", "comando fora da lista fechada")
@@ -497,11 +625,13 @@ class GatewayService:
                 "command_not_implemented_yet",
                 "comando previsto no protocolo, mas ainda nao implementado nesta etapa",
             )
-        target = target or DEFAULT_TARGETS[command]
-        if target not in COMMAND_TARGETS[command]:
+        if target is None:
+            target = DEFAULT_TARGETS[command]
+        if not isinstance(target, str) or target not in COMMAND_TARGETS[command]:
             raise GatewayError(
                 422, "unknown_target", "alvo fora da lista fechada deste comando"
             )
+        normalized_action = normalize_action(command, action)
 
         device = self._device_row(owner_id, device_id)
         if device["binding_status"] != "active":
@@ -519,6 +649,7 @@ class GatewayService:
             ),
             now=now,
             target=target,
+            action=normalized_action,
         )
         command_id = envelope["command_id"]
 
@@ -536,9 +667,9 @@ class GatewayService:
                 """
                 INSERT INTO commands(
                     command_id, owner_id, device_pk, device_id, command, target,
-                    status, reason, envelope_json, timeout_ms, expires_at,
+                    action, status, reason, envelope_json, timeout_ms, expires_at,
                     created_at, updated_at, final_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     command_id,
@@ -547,6 +678,7 @@ class GatewayService:
                     device_id,
                     command,
                     envelope["target"],
+                    normalized_action,
                     initial_status,
                     initial_reason,
                     json.dumps(envelope, separators=(",", ":")),
@@ -607,20 +739,50 @@ class GatewayService:
         return self._command_to_dict(row)
 
     def _command_to_dict(self, row) -> dict:
+        action = row["action"] if "action" in row.keys() else None
+        if action not in FIRE_TV_ACTIONS:
+            action = None
+        reason = row["reason"]
+        if row["command"] in DEVICE_ACTION_COMMANDS:
+            reason = clean_device_action_reason(reason)
+        elif isinstance(reason, str):
+            reason = sanitize(reason)[:120]
         response_data = None
         if row["response_data_json"]:
             try:
-                response_data = json.loads(row["response_data_json"])
+                raw_response = json.loads(row["response_data_json"])
             except json.JSONDecodeError:
-                response_data = None
+                raw_response = None
+            # Re-limpa na leitura: mesmo um banco antigo ou editado à mão
+            # não expõe endereço da casa pela API.
+            if row["command"] in DEVICE_ACTION_COMMANDS:
+                response_data = clean_device_action_data(action, raw_response, reason)
+            elif row["command"] in {"device.discover", "device.presence"}:
+                reported = clean_reported_devices(raw_response)
+                if reported is not None:
+                    response_data = {
+                        "reported_devices": reported,
+                        "reported_count": len(reported),
+                    }
+                    if isinstance(raw_response, dict):
+                        if raw_response.get("ambiguous") is True:
+                            response_data["ambiguous"] = True
+                        original = raw_response.get("original_status")
+                        if original in RESPONSE_STATES:
+                            response_data["original_status"] = original
+                else:
+                    response_data = sanitize(raw_response)
+            else:
+                response_data = sanitize(raw_response)
         ambiguous = bool(row["ambiguous"])
         return {
             "command_id": row["command_id"],
             "device_id": row["device_id"],
             "command": row["command"],
             "target": row["target"],
+            "action": action,
             "status": row["status"],
-            "reason": row["reason"],
+            "reason": reason,
             "ambiguous": ambiguous,
             "original_status": row["original_status"],
             "needs_real_state_check": bool(
@@ -672,6 +834,8 @@ class GatewayService:
         reason = message.get("reason")
         if reason is not None and not isinstance(reason, str):
             reason = None
+        if isinstance(reason, str):
+            reason = sanitize(reason)[:120]
         now = now_epoch()
         with self.db.transaction() as conn:
             conn.execute(
@@ -706,12 +870,30 @@ class GatewayService:
         reason = message.get("reason")
         if reason is not None and not isinstance(reason, str):
             reason = None
+        if command["command"] in DEVICE_ACTION_COMMANDS:
+            # Motivo fora da lista conhecida não persiste nem aparece.
+            reason = clean_device_action_reason(reason)
+        elif isinstance(reason, str):
+            reason = sanitize(reason)[:120]
         raw_data = message.get("data") if isinstance(message.get("data"), dict) else None
         data = sanitize(raw_data) if raw_data is not None else None
         ambiguous = bool(data and data.get("ambiguous") is True)
         original_status = None
         if data and isinstance(data.get("original_status"), str):
-            original_status = data["original_status"]
+            if data["original_status"] in RESPONSE_STATES:
+                original_status = data["original_status"]
+
+        # Ação no Fire TV Stick: a resposta persistida é só a allowlist
+        # (alvo fechado, ação tipada, state_confirmed, autorização
+        # pendente, duplicado). Endereço da casa não entra em comando,
+        # evento nem API, mesmo se o firmware um dia mandar.
+        if command["command"] in DEVICE_ACTION_COMMANDS:
+            command_action = (
+                command["action"] if "action" in command.keys() else None
+            )
+            data = clean_device_action_data(command_action, raw_data, reason)
+            ambiguous = data.get("ambiguous") is True
+            original_status = data.get("original_status")
 
         # Descoberta/presença: a resposta persistida é só a lista limpa da
         # allowlist. Endereço da casa não entra em comando, evento nem API,
@@ -730,8 +912,21 @@ class GatewayService:
                     data["original_status"] = original_status
 
         now = now_epoch()
-        clean_message = sanitize(message)
-        if reported is not None and isinstance(clean_message, dict):
+        # Evento persistido também é allowlist: campo extra de topo da
+        # resposta (endereço, rede, nome interno) não entra no banco.
+        clean_message: dict[str, Any] = {
+            "version": PROTOCOL_VERSION,
+            "command_id": command_id,
+            "vesta_id": device["device_id"],
+            "command": command["command"],
+            "target": command["target"],
+            "status": status,
+            "reason": reason,
+        }
+        timestamp = message.get("timestamp")
+        if isinstance(timestamp, int) and not isinstance(timestamp, bool):
+            clean_message["timestamp"] = timestamp
+        if data is not None:
             clean_message["data"] = data
         with self.db.transaction() as conn:
             conn.execute(

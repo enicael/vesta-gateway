@@ -53,6 +53,82 @@ const statusLabels = {
   duplicate: "duplicado, não reexecutado",
 };
 
+// Etapa 4: ações fechadas do Fire TV Stick, as mesmas da tabela do
+// firmware. O portal só manda comando + alvo fechado + ação tipada.
+const fireActionLabels = {
+  wake: "acordar",
+  up: "tecla cima",
+  down: "tecla baixo",
+  left: "tecla esquerda",
+  right: "tecla direita",
+  select: "confirmar",
+  back: "voltar",
+  home: "home",
+};
+
+function commandLabel(command) {
+  if (["device.wake", "device.power.on"].includes(command.command)) {
+    const action = fireActionLabels[command.action] || command.action || "acordar";
+    return `Fire Stick · ${action}`;
+  }
+  return command.command;
+}
+
+// Estado honesto do último comando no Fire Stick. Confirmado só com
+// success + state_confirmed da placa; autorização pendente e falta de
+// resposta têm nome próprio. Nada aqui presume que a TV ligou.
+function fireState(command) {
+  if (!command) {
+    return {
+      kind: "idle",
+      text: "Nenhum comando enviado ainda. Toque em Acordar Fire Stick: a Vesta só confirma depois que o aparelho responder — nada aqui presume que a TV ligou.",
+    };
+  }
+  const data = command.response_data || {};
+  if (["queued", "sent", "received", "processing"].includes(command.status)) {
+    return { kind: "waiting", text: "Comando enviado, aguardando a confirmação da Vesta…" };
+  }
+  if (command.status === "success" && data.state_confirmed === true) {
+    return { kind: "success", text: "Confirmado pela Vesta: o Fire Stick respondeu e o estado foi conferido." };
+  }
+  if (command.status === "success") {
+    return { kind: "unverified", text: "A Vesta respondeu sucesso, mas sem a confirmação de estado do aparelho. Confira a TV antes de confiar." };
+  }
+  if (
+    command.status === "unverified" &&
+    (command.reason === "adb_authorization_required" || data.authorization_required === true)
+  ) {
+    return {
+      kind: "authorization",
+      text: "Aguardando autorização na TV: na tela do Fire Stick, marque “Sempre permitir a partir deste computador” e confirme. Depois toque em Acordar Fire Stick de novo.",
+    };
+  }
+  if (command.status === "unverified") {
+    return { kind: "unverified", text: "Sem confirmação completa do aparelho. Confira a TV e tente de novo se precisar." };
+  }
+  if (command.status === "timeout") {
+    return { kind: "timeout", text: "Sem resposta no prazo. Confira se o Fire Stick está ligado e na mesma rede da Vesta, e tente de novo." };
+  }
+  if (command.status === "duplicate" && command.needs_real_state_check) {
+    return { kind: "unverified", text: "Duplicado ambíguo: confira o estado real da TV antes de tentar de novo. Não é sucesso automático." };
+  }
+  if (command.status === "duplicate") {
+    return { kind: "unverified", text: "Comando duplicado, não reexecutado." };
+  }
+  return { kind: "failed", text: `O comando ${statusLabels[command.status] || command.status}. Confira a TV e tente de novo.` };
+}
+
+function commandStatusLabel(command) {
+  const data = command.response_data || {};
+  if (
+    command.status === "unverified" &&
+    (command.reason === "adb_authorization_required" || data.authorization_required === true)
+  ) {
+    return "aguardando autorização na TV";
+  }
+  return statusLabels[command.status] || command.status;
+}
+
 const typeLabels = {
   xbox: "Xbox",
   playstation: "PlayStation",
@@ -128,15 +204,21 @@ function deviceCard(device) {
   const searching = commands.some((command) =>
     ["device.discover", "device.presence"].includes(command.command) &&
     ["queued", "sent", "received", "processing"].includes(command.status));
+  const fireCommands = commands.filter((command) =>
+    ["device.wake", "device.power.on"].includes(command.command));
+  const fireBusy = fireCommands.some((command) =>
+    ["queued", "sent", "received", "processing"].includes(command.status));
+  const fire = fireState(fireCommands[0]);
+  const fireDisabled = device.binding_status !== "active" || fireBusy ? "disabled" : "";
   const history = commands.length ? commands.map((command) => `
     <div class="command">
       <div>
-        <strong>${escapeHtml(command.command)}</strong>
+        <strong>${escapeHtml(commandLabel(command))}</strong>
         <small>${escapeHtml(formatTime(command.created_at))} · ${escapeHtml(command.command_id)}</small>
         ${command.reason ? `<small>motivo: ${escapeHtml(command.reason)}</small>` : ""}
         ${command.needs_real_state_check ? `<small class="warning">Duplicado ambíguo: confira o estado real antes de tentar de novo. Não é sucesso automático.</small>` : ""}
       </div>
-      <div class="status ${escapeHtml(command.status)}">${escapeHtml(statusLabels[command.status] || command.status)}</div>
+      <div class="status ${escapeHtml(command.status)}">${escapeHtml(commandStatusLabel(command))}</div>
     </div>`).join("") : `<p class="muted">Nenhum comando registrado ainda.</p>`;
 
   return `
@@ -161,6 +243,23 @@ function deviceCard(device) {
       <button data-action="discover" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" || searching ? "disabled" : ""}>${searching ? "Procurando aparelhos…" : "Procurar aparelhos"}</button>
       <button data-action="presence" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" || searching ? "disabled" : ""}>Conferir presença</button>
       ${device.binding_status === "active" ? `<button class="danger" data-action="revoke" data-device="${escapeHtml(device.device_id)}">Revogar vínculo</button>` : ""}
+    </div>
+    <div class="firetv">
+      <h4>Fire TV Stick</h4>
+      <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
+      <div class="actions">
+        <button class="primary" data-action="fire-wake" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>${fireBusy ? "Aguardando confirmação…" : "Acordar Fire Stick"}</button>
+      </div>
+      <div class="remote" role="group" aria-label="Teclas de navegação do Fire Stick">
+        <button class="key-up" data-action="fire-key" data-key="up" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Cima">↑</button>
+        <button class="key-left" data-action="fire-key" data-key="left" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Esquerda">←</button>
+        <button class="key-select" data-action="fire-key" data-key="select" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Confirmar</button>
+        <button class="key-right" data-action="fire-key" data-key="right" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Direita">→</button>
+        <button class="key-down" data-action="fire-key" data-key="down" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Baixo">↓</button>
+        <button class="key-back" data-action="fire-key" data-key="back" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Voltar</button>
+        <button class="key-home" data-action="fire-key" data-key="home" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Home</button>
+      </div>
+      <p class="fire-state ${escapeHtml(fire.kind)}" role="status">${escapeHtml(fire.text)}</p>
     </div>
     <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device)}</div>
     <div class="history"><h4>Histórico de comandos</h4>${history}</div>
@@ -420,6 +519,22 @@ $("#devices").addEventListener("click", async (event) => {
       await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: "POST",
         body: { command: "device.presence" },
+      });
+    }
+    if (button.dataset.action === "fire-wake") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: { command: "device.wake", target: "fire-tv-stick", action: "wake" },
+      });
+    }
+    if (button.dataset.action === "fire-key") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: {
+          command: "device.wake",
+          target: "fire-tv-stick",
+          action: button.dataset.key,
+        },
       });
     }
     if (button.dataset.action === "revoke") {

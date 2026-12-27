@@ -237,3 +237,28 @@ footer { color: #7f96aa; text-align: center; font-size: 13px; padding: 10px; }
 .reported h4 { margin: 0 0 10px; }
 .device-types.reported { margin-top: 0; }
 .device-types.reported small { display: block; color: var(--muted); margin-top: 3px; }
+
+/* --- Etapa 4: Fire TV Stick, acordar e navegar --- */
+.firetv { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.firetv h4 { margin: 0 0 8px; }
+.firetv .muted { line-height: 1.6; margin: 0 0 14px; }
+.remote {
+  display: grid; grid-template-columns: repeat(3, minmax(72px, 1fr));
+  gap: 8px; max-width: 380px; margin-top: 14px;
+}
+.remote button { min-height: 52px; border-radius: 16px; font-size: 17px; padding: 10px 8px; }
+.remote .key-up { grid-column: 2; }
+.remote .key-left { grid-column: 1; }
+.remote .key-select { grid-column: 2; }
+.remote .key-right { grid-column: 3; }
+.remote .key-down { grid-column: 2; }
+.remote .key-back { grid-column: 1; }
+.remote .key-home { grid-column: 3; }
+.fire-state {
+  margin: 14px 0 0; line-height: 1.6; border: 1px solid rgba(139,196,235,.18);
+  border-radius: 14px; padding: 12px 14px; background: rgba(3,12,20,.38); color: var(--muted);
+}
+.fire-state.success { color: #a7f3d0; border-color: rgba(52,211,153,.5); }
+.fire-state.authorization, .fire-state.unverified { color: #fde68a; border-color: rgba(251,191,36,.5); }
+.fire-state.timeout, .fire-state.failed { color: #fecdd3; border-color: rgba(251,113,133,.5); }
+.fire-state.waiting { color: #bae6fd; }

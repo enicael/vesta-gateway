@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS commands (
     device_id TEXT NOT NULL,
     command TEXT NOT NULL,
     target TEXT NOT NULL,
+    action TEXT,
     status TEXT NOT NULL,
     reason TEXT,
     ambiguous INTEGER NOT NULL DEFAULT 0,
@@ -97,19 +98,27 @@ class Database:
 
     def _migrate(self) -> None:
         """Colunas novas em banco já existente (a stack roda com volume)."""
-        existing = {
-            row[1] for row in self._conn.execute("PRAGMA table_info(devices)")
+        additions = {
+            "devices": (
+                ("reported_devices_json", "TEXT"),
+                ("reported_devices_at", "INTEGER"),
+                ("reported_devices_state", "TEXT"),
+                ("reported_devices_command", "TEXT"),
+            ),
+            # Etapa 4: ação tipada do comando (wake, up, select, ...).
+            "commands": (("action", "TEXT"),),
         }
-        for column, kind in (
-            ("reported_devices_json", "TEXT"),
-            ("reported_devices_at", "INTEGER"),
-            ("reported_devices_state", "TEXT"),
-            ("reported_devices_command", "TEXT"),
-        ):
-            if column not in existing:
-                self._conn.execute(
-                    f"ALTER TABLE devices ADD COLUMN {column} {kind}"
-                )
+        for table, columns in additions.items():
+            existing = {
+                row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")
+            }
+            if not existing:
+                continue
+            for column, kind in columns:
+                if column not in existing:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
+                    )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

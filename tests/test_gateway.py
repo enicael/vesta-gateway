@@ -164,9 +164,11 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "device_revoked")
 
     def test_future_commands_are_closed_until_implemented(self):
+        # device.wake/device.power.on entraram na Etapa 4; desligar e
+        # atualizar firmware continuam previstos, não implementados.
         with self.assertRaises(GatewayError) as raised:
             self.service.create_command(
-                self.owner["id"], "vesta-abc123", "device.wake"
+                self.owner["id"], "vesta-abc123", "device.power.off"
             )
         self.assertEqual(raised.exception.code, "command_not_implemented_yet")
         with self.assertRaises(GatewayError) as raised:

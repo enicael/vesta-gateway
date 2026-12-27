@@ -153,12 +153,22 @@ def make_handler(app: Application):
                     return
                 if method == "POST" and action == "commands":
                     body = self._read_json_body()
+                    # Corpo fechado: comando, alvo fechado e ação tipada.
+                    # Campo extra (params, payload, shell, endereço) é
+                    # recusado, nunca repassado para a unidade.
+                    if set(body) - {"command", "target", "action"}:
+                        raise GatewayError(
+                            422,
+                            "unknown_field",
+                            "campo fora do corpo fechado do comando",
+                        )
                     target = body.get("target")
                     command = app.service.create_command(
                         owner_id,
                         device_id,
                         str(body.get("command", "")),
-                        str(target) if target is not None else None,
+                        target,
+                        body.get("action"),
                     )
                     status = 202 if command["status"] not in {
                         "success",
