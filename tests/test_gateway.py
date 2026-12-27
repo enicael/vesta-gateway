@@ -166,7 +166,7 @@ class GatewayTests(unittest.TestCase):
     def test_future_commands_are_closed_until_implemented(self):
         with self.assertRaises(GatewayError) as raised:
             self.service.create_command(
-                self.owner["id"], "vesta-abc123", "device.discover"
+                self.owner["id"], "vesta-abc123", "device.wake"
             )
         self.assertEqual(raised.exception.code, "command_not_implemented_yet")
         with self.assertRaises(GatewayError) as raised:

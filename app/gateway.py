@@ -24,7 +24,29 @@ ALLOWED_COMMANDS = {
     "device.power.off",
     "firmware.update",
 }
-IMPLEMENTED_COMMANDS = {"system.status"}
+IMPLEMENTED_COMMANDS = {"system.status", "device.discover", "device.presence"}
+# Alvos fechados por comando: nenhum parâmetro de fora vira endereço, porta
+# ou payload livre. Os alvos de descoberta/presença são os que o firmware
+# Etapa 3 (0.3.0-stage3) espera no envelope.
+COMMAND_TARGETS = {
+    "system.status": {"self"},
+    "device.discover": {"lan"},
+    "device.presence": {"all", "tomada-simulada", "echo-dot"},
+}
+DEFAULT_TARGETS = {
+    "system.status": "self",
+    "device.discover": "lan",
+    "device.presence": "all",
+}
+# Presença é reconfirmação rápida; descoberta tem teto próprio no firmware,
+# sempre menor que o timeout do envelope.
+COMMAND_TIMEOUTS_MS = {
+    "device.discover": 10_000,
+    "device.presence": 6_000,
+}
+# Validade curta, sempre abaixo do teto de 300 s que o firmware rejeita.
+MAX_COMMAND_TTL_SECONDS = 120
+MAX_REPORTED_DEVICES = 32
 RESPONSE_STATES = {
     "received",
     "processing",
@@ -51,13 +73,104 @@ REDACTED_KEYS = {
     "ip_address",
     "ipv4",
     "ipv6",
+    "mac",
+    "mac_address",
+    "bssid",
     "ssid",
+    "hostname",
+    "host",
+    "address",
+    "endereco",
     "password",
     "passwd",
     "token",
     "secret",
     "mqtt_uri",
     "uri",
+}
+IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
+
+# Tipos fechados do mapa da casa. Alias do firmware/rede caem no tipo do
+# mapa; o que não classifica com segurança vira "unknown", nunca chute.
+REPORTED_TYPE_ALIASES = {
+    "xbox": "xbox",
+    "xbox_series": "xbox",
+    "xbox_series_s": "xbox",
+    "playstation": "playstation",
+    "play_station": "playstation",
+    "ps4": "playstation",
+    "ps5": "playstation",
+    "chromecast": "chromecast",
+    "google_cast": "chromecast",
+    "firetv": "firetv",
+    "fire_tv": "firetv",
+    "fire_tv_stick": "firetv",
+    "camera": "camera",
+    "ip_camera": "camera",
+    "wifi_camera": "camera",
+    "camera_wifi": "camera",
+    "ac": "ac",
+    "air_conditioner": "ac",
+    "ar_condicionado": "ac",
+    "outlet": "outlet",
+    "smart_outlet": "outlet",
+    "switch": "outlet",
+    "smart_switch": "outlet",
+    "tomada": "outlet",
+    "interruptor": "outlet",
+    "echo": "echo",
+    "echo_dot": "echo",
+    "alexa": "echo",
+    "unknown": "unknown",
+}
+REPORTED_TYPE_LABELS = {
+    "xbox": "Xbox",
+    "playstation": "PlayStation",
+    "chromecast": "Chromecast",
+    "firetv": "Fire TV",
+    "camera": "Câmera Wi-Fi",
+    "ac": "Ar-condicionado Wi-Fi",
+    "outlet": "Tomada / interruptor",
+    "echo": "Echo Dot",
+    "unknown": "Aparelho desconhecido",
+}
+REPORTED_STATES = {
+    "present": "present",
+    "presente": "present",
+    "online": "present",
+    "available": "present",
+    "absent": "absent",
+    "ausente": "absent",
+    "offline": "absent",
+    "unknown": "unknown",
+    "desconhecido": "unknown",
+    "closed": "closed",
+    "fechado": "closed",
+}
+REPORTED_CONFIDENCE = {
+    "confirmed": "confirmed",
+    "confirmado": "confirmed",
+    "high": "confirmed",
+    "probable": "probable",
+    "provavel": "probable",
+    "provável": "probable",
+    "medium": "probable",
+    "low": "probable",
+    "unknown": "unknown",
+    "desconhecido": "unknown",
+}
+REPORTED_LOCAL_CONTROL = {
+    "closed": "closed",
+    "fechado": "closed",
+    "closed_for_local_command": "closed",
+    "open": "open",
+    "available": "open",
+    "allowed": "open",
+    "simulated": "simulated",
+    "simulado": "simulated",
+    "unknown": "unknown",
+    "desconhecido": "unknown",
 }
 
 
@@ -89,7 +202,107 @@ def sanitize(value: Any) -> Any:
         }
     if isinstance(value, list):
         return [sanitize(item) for item in value]
+    if isinstance(value, str):
+        # Defesa em profundidade: endereço da casa não persiste nem dentro
+        # de um campo de texto qualquer da resposta.
+        value = IPV4_RE.sub("[endereço removido]", value)
+        value = MAC_RE.sub("[endereço removido]", value)
+        return value
     return value
+
+
+def _clean_reported_name(raw: Any, device_type: str) -> str:
+    name = str(raw or "").strip()
+    name = "".join(ch for ch in name if ch.isprintable())
+    name = IPV4_RE.sub("", name)
+    name = MAC_RE.sub("", name)
+    name = " ".join(name.split()).strip(" -_·|")
+    if not name:
+        return REPORTED_TYPE_LABELS[device_type]
+    return name[:80]
+
+
+def _clean_one_reported(item: Any) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    raw_type = str(item.get("type") or "unknown").strip().lower().replace("-", "_").replace(" ", "_")
+    device_type = REPORTED_TYPE_ALIASES.get(raw_type, "unknown")
+    state = REPORTED_STATES.get(str(item.get("state") or "unknown").strip().lower(), "unknown")
+    confidence = REPORTED_CONFIDENCE.get(
+        str(item.get("confidence") or "unknown").strip().lower(), "unknown"
+    )
+    local_control = REPORTED_LOCAL_CONTROL.get(
+        str(item.get("local_control") or "unknown").strip().lower(), "unknown"
+    )
+    simulated = item.get("simulated") is True
+    # Echo é fechado para comando local por regra do produto, mesmo que a
+    # resposta diga outra coisa; simulado nunca vira confirmado de verdade.
+    if device_type == "echo":
+        local_control = "closed"
+    if simulated:
+        local_control = "simulated"
+        if confidence == "confirmed":
+            confidence = "probable"
+    ago = item.get("last_confirmed_ago_s")
+    if isinstance(ago, bool) or not isinstance(ago, (int, float)) or ago < 0:
+        ago_value = None
+    else:
+        ago_value = min(int(ago), 7 * 24 * 3600)
+    # Allowlist estrita: só estes campos persistem e são expostos. IP, MAC,
+    # SSID, hostname ou qualquer campo extra da resposta morrem aqui.
+    return {
+        "name": _clean_reported_name(item.get("name"), device_type),
+        "type": device_type,
+        "state": state,
+        "confidence": confidence,
+        "last_confirmed_ago_s": ago_value,
+        "simulated": simulated,
+        "local_control": local_control,
+    }
+
+
+def clean_reported_devices(data: Any) -> list[dict] | None:
+    """Lista limpa de aparelhos reportados, ou None se a resposta não traz lista.
+
+    Aceita as formas plausíveis do firmware Etapa 3 (devices /
+    reported_devices / aparelho único) e devolve só a allowlist do produto.
+    Lista vazia explícita devolve []: é o relato honesto de "não achei nada".
+    """
+    items: Any = None
+    if isinstance(data, dict):
+        for key in ("reported_devices", "devices", "appliances", "items"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+        if items is None and isinstance(data.get("device"), dict):
+            items = [data["device"]]
+        if items is None and ("type" in data or "name" in data) and "state" in data:
+            items = [data]
+    elif isinstance(data, list):
+        items = data
+    if items is None:
+        return None
+    cleaned: list[dict] = []
+    seen: set[tuple] = set()
+    for item in items[:MAX_REPORTED_DEVICES]:
+        one = _clean_one_reported(item)
+        if one is None:
+            continue
+        marker = (
+            one["name"].lower(),
+            one["type"],
+            one["state"],
+            one["confidence"],
+            one["simulated"],
+            one["local_control"],
+        )
+        if marker in seen:
+            continue
+        seen.add(marker)
+        cleaned.append(one)
+    type_order = {name: index for index, name in enumerate(REPORTED_TYPE_LABELS)}
+    cleaned.sort(key=lambda d: (type_order.get(d["type"], 99), d["name"].lower()))
+    return cleaned
 
 
 def build_envelope(
@@ -99,17 +312,18 @@ def build_envelope(
     timeout_ms: int,
     now: int | None = None,
     command_id: str | None = None,
+    target: str | None = None,
 ) -> dict[str, Any]:
-    """Envelope exato aceito por main/vesta_cmd.c do firmware Etapa 2."""
+    """Envelope exato aceito pelo firmware (Etapas 2 e 3)."""
     issued = now_epoch() if now is None else now
     return {
         "version": PROTOCOL_VERSION,
         "command_id": command_id or f"cmd-{secrets.token_hex(12)}",
         "vesta_id": device_id,
         "command": command,
-        "target": "self",
+        "target": target or DEFAULT_TARGETS.get(command, "self"),
         "timeout_ms": timeout_ms,
-        "expires_at": issued + ttl_seconds,
+        "expires_at": issued + min(ttl_seconds, MAX_COMMAND_TTL_SECONDS),
         "params": {},
     }
 
@@ -207,7 +421,9 @@ class GatewayService:
             conn.execute(
                 """
                 UPDATE devices
-                SET binding_status = 'revoked', revoked_at = ?, updated_at = ?
+                SET binding_status = 'revoked', revoked_at = ?, updated_at = ?,
+                    reported_devices_json = NULL, reported_devices_at = NULL,
+                    reported_devices_state = NULL, reported_devices_command = NULL
                 WHERE id = ?
                 """,
                 (now, now, device["id"]),
@@ -240,6 +456,17 @@ class GatewayService:
                 last_status = json.loads(row["last_status_json"])
             except json.JSONDecodeError:
                 last_status = None
+        reported_devices: list[dict] = []
+        if row["reported_devices_json"]:
+            try:
+                # Re-limpa na leitura: mesmo um banco antigo ou editado à mão
+                # não expõe endereço da casa pela API.
+                reported_devices = (
+                    clean_reported_devices(json.loads(row["reported_devices_json"]))
+                    or []
+                )
+            except json.JSONDecodeError:
+                reported_devices = []
         return {
             "device_id": row["device_id"],
             "display_name": row["display_name"],
@@ -251,11 +478,17 @@ class GatewayService:
             "last_status_state": row["last_status_state"],
             "last_status_reason": row["last_status_reason"],
             "last_status_at": row["last_status_at"],
+            "reported_devices": reported_devices,
+            "reported_devices_at": row["reported_devices_at"],
+            "reported_devices_state": row["reported_devices_state"],
+            "reported_devices_command": row["reported_devices_command"],
             "created_at": row["created_at"],
             "revoked_at": row["revoked_at"],
         }
 
-    def create_command(self, owner_id: int, device_id: str, command: str) -> dict:
+    def create_command(
+        self, owner_id: int, device_id: str, command: str, target: str | None = None
+    ) -> dict:
         if command not in ALLOWED_COMMANDS:
             raise GatewayError(422, "unknown_command", "comando fora da lista fechada")
         if command not in IMPLEMENTED_COMMANDS:
@@ -263,6 +496,11 @@ class GatewayService:
                 422,
                 "command_not_implemented_yet",
                 "comando previsto no protocolo, mas ainda nao implementado nesta etapa",
+            )
+        target = target or DEFAULT_TARGETS[command]
+        if target not in COMMAND_TARGETS[command]:
+            raise GatewayError(
+                422, "unknown_target", "alvo fora da lista fechada deste comando"
             )
 
         device = self._device_row(owner_id, device_id)
@@ -273,9 +511,14 @@ class GatewayService:
         envelope = build_envelope(
             device_id=device_id,
             command=command,
-            ttl_seconds=self.config.command_ttl_seconds,
-            timeout_ms=self.config.command_timeout_ms,
+            ttl_seconds=min(
+                self.config.command_ttl_seconds, MAX_COMMAND_TTL_SECONDS
+            ),
+            timeout_ms=COMMAND_TIMEOUTS_MS.get(
+                command, self.config.command_timeout_ms
+            ),
             now=now,
+            target=target,
         )
         command_id = envelope["command_id"]
 
@@ -463,14 +706,33 @@ class GatewayService:
         reason = message.get("reason")
         if reason is not None and not isinstance(reason, str):
             reason = None
-        data = sanitize(message.get("data")) if isinstance(message.get("data"), dict) else None
+        raw_data = message.get("data") if isinstance(message.get("data"), dict) else None
+        data = sanitize(raw_data) if raw_data is not None else None
         ambiguous = bool(data and data.get("ambiguous") is True)
         original_status = None
         if data and isinstance(data.get("original_status"), str):
             original_status = data["original_status"]
 
+        # Descoberta/presença: a resposta persistida é só a lista limpa da
+        # allowlist. Endereço da casa não entra em comando, evento nem API,
+        # mesmo se o firmware um dia mandar.
+        reported: list[dict] | None = None
+        if command["command"] in {"device.discover", "device.presence"}:
+            reported = clean_reported_devices(raw_data)
+            if reported is not None:
+                data = {
+                    "reported_devices": reported,
+                    "reported_count": len(reported),
+                }
+                if ambiguous:
+                    data["ambiguous"] = True
+                if original_status:
+                    data["original_status"] = original_status
+
         now = now_epoch()
         clean_message = sanitize(message)
+        if reported is not None and isinstance(clean_message, dict):
+            clean_message["data"] = data
         with self.db.transaction() as conn:
             conn.execute(
                 """
@@ -520,6 +782,37 @@ class GatewayService:
                 (now, now, device["id"]),
             )
 
+            # Lista reportada só muda com confirmação da unidade. Duplicado
+            # (ambíguo ou não) não reexecutou, então não atualiza a lista nem
+            # vira sucesso; falha/timeout também não apagam o último relato.
+            if (
+                reported is not None
+                and status in {"success", "unverified"}
+                and not ambiguous
+                and should_update
+            ):
+                merged = self._merge_reported(
+                    device, command, status, reported
+                )
+                if merged is not None:
+                    conn.execute(
+                        """
+                        UPDATE devices
+                        SET reported_devices_json = ?, reported_devices_at = ?,
+                            reported_devices_state = ?,
+                            reported_devices_command = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            json.dumps(merged, separators=(",", ":")),
+                            now,
+                            status,
+                            command["command"],
+                            now,
+                            device["id"],
+                        ),
+                    )
+
             if (
                 command["command"] == "system.status"
                 and status in {"success", "unverified", "timeout"}
@@ -542,6 +835,47 @@ class GatewayService:
                     ),
                 )
         return True
+
+    def _merge_reported(
+        self, device, command, status: str, reported: list[dict]
+    ) -> list[dict] | None:
+        """Como a lista nova entra sem fingir presença eterna.
+
+        - Descoberta/presença de todos com sucesso: substitui a lista inteira
+          (aparelho que sumiu sai, lista vazia é relato honesto).
+        - Sem confirmação completa (unverified): funde o parcial confirmado
+          sem apagar o que já era conhecido; o estado guardado diz que foi
+          parcial.
+        - Presença de alvo específico: só mexe nos aparelhos daquele alvo.
+        """
+        target = command["target"]
+        if command["command"] == "device.presence" and target != "all":
+            if not reported:
+                return None
+            wanted_types = {"tomada-simulada": "outlet", "echo-dot": "echo"}
+            wanted = wanted_types.get(target)
+            current = self._current_reported(device)
+            kept = [d for d in current if d["type"] != wanted]
+            return clean_reported_devices({"devices": kept + reported}) or []
+        if status == "success":
+            return reported
+        current = self._current_reported(device)
+        by_key = {
+            (d["type"], d["name"].lower(), d["simulated"]): d for d in current
+        }
+        for item in reported:
+            by_key[(item["type"], item["name"].lower(), item["simulated"])] = item
+        return clean_reported_devices({"devices": list(by_key.values())}) or []
+
+    def _current_reported(self, device) -> list[dict]:
+        if not device["reported_devices_json"]:
+            return []
+        try:
+            return clean_reported_devices(
+                json.loads(device["reported_devices_json"])
+            ) or []
+        except json.JSONDecodeError:
+            return []
 
     def _update_command(
         self, command_id: str, status: str, reason: str | None, final: bool

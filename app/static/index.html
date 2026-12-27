@@ -9,7 +9,9 @@
 <body>
   <main class="shell">
     <header class="brand">
-      <div class="ring" aria-hidden="true"><span>⌂</span></div>
+      <div class="ring" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9h13v-9"/><circle cx="12" cy="14.5" r="2.4"/></svg>
+      </div>
       <div>
         <p class="eyebrow">PROJETO VESTA</p>
         <h1>Sua casa responde.</h1>
@@ -18,8 +20,41 @@
     </header>
 
     <section id="login-view" class="card narrow" hidden>
+      <div class="login-product" aria-hidden="true">
+        <!-- Ilustração do produto: case deitada, anel luminoso, sem internals -->
+        <svg viewBox="0 0 360 170" role="img" aria-label="Ilustração da Vesta">
+          <defs>
+            <linearGradient id="case-login" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#16405a"/><stop offset=".55" stop-color="#0b2536"/><stop offset="1" stop-color="#071a28"/>
+            </linearGradient>
+            <radialGradient id="ring-login" cx=".5" cy=".5" r=".5">
+              <stop offset=".62" stop-color="#0a2b3d"/><stop offset=".82" stop-color="#22d3ee"/><stop offset="1" stop-color="#0e7490"/>
+            </radialGradient>
+          </defs>
+          <ellipse cx="180" cy="146" rx="132" ry="14" fill="#000" opacity=".35"/>
+          <rect x="42" y="34" width="276" height="104" rx="30" fill="url(#case-login)" stroke="#2b6b8a" stroke-width="1.5"/>
+          <rect x="42" y="34" width="276" height="104" rx="30" fill="none" stroke="#7dd3fc" stroke-opacity=".25"/>
+          <circle cx="104" cy="86" r="34" fill="url(#ring-login)"/>
+          <circle cx="104" cy="86" r="34" fill="none" stroke="#a5f3fc" stroke-width="2"/>
+          <circle cx="104" cy="86" r="21" fill="#082f3f" stroke="#155e75"/>
+          <circle cx="104" cy="86" r="5" fill="#cffafe"/>
+          <text x="158" y="84" fill="#e0f2fe" font-size="27" font-weight="800" letter-spacing="6">VESTA</text>
+          <text x="159" y="106" fill="#7fb3cc" font-size="11" letter-spacing="2">SUA CASA RESPONDE</text>
+          <g fill="#38bdf8" opacity=".5">
+            <circle cx="262" cy="58" r="2.2"/><circle cx="278" cy="58" r="2.2"/><circle cx="294" cy="58" r="2.2"/>
+            <circle cx="262" cy="70" r="2.2"/><circle cx="278" cy="70" r="2.2"/><circle cx="294" cy="70" r="2.2"/>
+          </g>
+          <rect x="96" y="136" width="34" height="7" rx="3.5" fill="#04121d" stroke="#2b6b8a"/>
+          <rect x="146" y="136" width="34" height="7" rx="3.5" fill="#04121d" stroke="#2b6b8a"/>
+        </svg>
+      </div>
       <h2>Entrar</h2>
-      <p class="muted">Acesso do dono da casa.</p>
+      <p class="muted">Acesso do dono da casa. Esta senha é a da sua conta Vesta — não é a senha do Wi-Fi da casa e não vem impressa na caixa.</p>
+      <!-- DECISÃO PENDENTE (jornada, decisão 2): tipo de conta do cliente
+           (e-mail+senha, link mágico ou Google) ainda não foi decidido.
+           Por isso não há cadastro nem "esqueci minha senha" aqui: o login
+           atual é o do dono do protótipo. Não inventar fluxo de conta. -->
+      <p class="muted prototype-note">Protótipo: o cadastro de conta do cliente ainda está em desenho. Por enquanto, entra quem já tem acesso.</p>
       <form id="login-form">
         <label>Usuário
           <input id="login-username" autocomplete="username" required>
@@ -41,6 +76,263 @@
         <button id="logout" type="button">Sair</button>
       </div>
 
+      <!-- Jornada de primeira instalação (desenho aprovado 26/12/2026).
+           Primeira fatia: guia visual + espera/chegada + destino no sucesso.
+           Pontos marcados data-decision dependem das decisões do dono e
+           NÃO foram inventados: endereço do portal (1), tipo de conta (2),
+           autorização do Muse (3), hospedagem (4), código de ativação (5),
+           recuperação (6). -->
+      <section class="card install-card" aria-labelledby="install-title">
+        <div class="section-title">
+          <div>
+            <p class="eyebrow">PRIMEIRA INSTALAÇÃO</p>
+            <h2 id="install-title">Instalar sua Vesta</h2>
+            <p class="muted">Você só faz o que já conhece: ligar na tomada, escolher o Wi-Fi da sua casa e digitar a senha dele. O resto a Vesta faz sozinha — e esta tela avisa quando ela chegar.</p>
+          </div>
+        </div>
+
+        <div id="arrival-banner" class="arrival waiting" role="status" aria-live="polite">
+          <span class="arrival-ring" aria-hidden="true"></span>
+          <div>
+            <strong id="arrival-title">Esperando sua Vesta…</strong>
+            <p id="arrival-text" class="muted">Deixe esta tela aberta. Quando a Vesta entrar no ar e confirmar com o servidor, ela muda sozinha para “Sua Vesta chegou”.</p>
+          </div>
+        </div>
+
+        <ol class="install-steps">
+          <li>
+            <span class="step-ring pulsing" aria-hidden="true"></span>
+            <div>
+              <strong>1 · Ligue na tomada, perto do roteador</strong>
+              <p>O anel acende <em>pulsando</em>: quer dizer “estou esperando você”. Na primeira vez, o mesmo cômodo do roteador ajuda o sinal.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">2</span>
+            <div>
+              <strong>2 · Entre na rede temporária da Vesta</strong>
+              <p>Nas configurações de Wi-Fi do celular, escolha a rede <strong>Vesta-Setup-XXXX</strong>. É temporária e sem internet — é assim mesmo, dura poucos minutos. Se o celular avisar “sem internet”, toque em <strong>manter conectado</strong>.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">3</span>
+            <div>
+              <strong>3 · A tela da Vesta abre e guia você</strong>
+              <p><strong>Passo 1 de 2:</strong> toque no Wi-Fi da sua casa na lista. <strong>Passo 2 de 2:</strong> digite a senha desse Wi-Fi e toque em <strong>Conectar minha Vesta</strong>. A senha fica guardada só na sua Vesta, dentro da sua casa — ela não vai para o servidor.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">4</span>
+            <div>
+              <strong>4 · A tela narra a conexão</strong>
+              <p>Entrando no Wi-Fi da sua casa · falando com o servidor · confirmando que é a sua unidade. Cada etapa só acende com confirmação de verdade. Se algo falhar, a tela diz o quê e o que tentar — e a rede temporária continua aberta, nunca fecha fingindo sucesso.</p>
+            </div>
+          </li>
+          <li>
+            <span class="step-ring solid" aria-hidden="true"></span>
+            <div>
+              <strong>5 · Pronto: anel azul fixo, e você já sabe onde voltar</strong>
+              <p>Antes de a rede temporária fechar, a tela da Vesta mostra o destino. Seu celular volta sozinho para o Wi-Fi da casa; aí é só voltar para esta tela — ou abrir o endereço abaixo.</p>
+              <p class="portal-destination">
+                <span class="muted">Seu portal é</span>
+                <strong id="portal-address">este endereço</strong>
+                <!-- DECISÃO PENDENTE (jornada, decisão 1): endereço final do
+                     portal do cliente. Até decidir, mostramos o endereço
+                     atual desta tela, sem inventar domínio. -->
+                <small class="muted" data-decision="1">Endereço atual do protótipo. O endereço final, impresso na caixa, ainda será definido.</small>
+              </p>
+              <!-- DECISÃO PENDENTE (jornada, decisão 5): código de ativação
+                   no cartão e/ou na unidade. Sem ele, não há QR honesto
+                   para mostrar; o espaço fica marcado, não preenchido. -->
+              <div class="qr-placeholder" data-decision="5" aria-label="Espaço reservado para o QR de ativação">
+                <span>QR de ativação</span>
+                <small>entra quando o código do cartão for definido</small>
+              </div>
+            </div>
+          </li>
+        </ol>
+
+        <ul class="ring-legend" aria-label="Como ler o anel da Vesta">
+          <li><span class="step-ring pulsing" aria-hidden="true"></span> Pulsando = esperando você</li>
+          <li><span class="step-ring solid" aria-hidden="true"></span> Azul fixo = conectada e confirmada</li>
+          <li><span class="step-ring alert" aria-hidden="true"></span> Vermelho = algo deu errado, abra a tela da Vesta</li>
+        </ul>
+        <p class="muted diagram-note">Ninguém da Vesta pede sua senha por telefone, mensagem ou e-mail. A credencial da unidade nasce com ela e nunca aparece em tela, caixa ou suporte.</p>
+      </section>
+
+      <section class="card diagram-card">
+        <div class="section-title">
+          <div>
+            <h2>Mapa da casa</h2>
+            <p class="muted">Seu Muse pede, a Vesta executa na rede da casa e confirma. Linha tracejada é caminho possível, ainda não descoberto — nada aqui finge estar plugado.</p>
+          </div>
+        </div>
+
+        <!-- DIAGRAMA: Muse -> Vesta -> dispositivos -->
+        <div class="diagram-wrap">
+        <svg id="diagram" viewBox="0 0 960 620" role="img" aria-label="Diagrama: Muse conectado à Vesta, e a Vesta no centro cercada pelos tipos de aparelho que ela poderá alcançar">
+          <defs>
+            <linearGradient id="case-body" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#17445f"/><stop offset=".55" stop-color="#0b2536"/><stop offset="1" stop-color="#061824"/>
+            </linearGradient>
+            <radialGradient id="ring-glow" cx=".5" cy=".5" r=".5">
+              <stop offset=".6" stop-color="#0a2b3d"/><stop offset=".84" stop-color="#22d3ee"/><stop offset="1" stop-color="#0e7490"/>
+            </radialGradient>
+            <radialGradient id="node-fill" cx=".5" cy=".38" r=".75">
+              <stop offset="0" stop-color="#173c52"/><stop offset="1" stop-color="#0a1f2f"/>
+            </radialGradient>
+            <filter id="soft-glow" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur stdDeviation="7" result="b"/>
+              <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+
+          <!-- linhas Vesta -> dispositivos (possíveis, não descobertos) -->
+          <g class="links" fill="none" stroke-width="2">
+            <path class="link possible" data-link-type="xbox" d="M480 300 L480 96"/>
+            <path class="link possible" data-link-type="playstation" d="M480 300 L664 138"/>
+            <path class="link possible" data-link-type="chromecast" d="M480 300 L788 248"/>
+            <path class="link possible" data-link-type="firetv" d="M480 300 L788 384"/>
+            <path class="link possible" data-link-type="camera" d="M480 300 L664 494"/>
+            <path class="link possible" data-link-type="ac" d="M480 300 L480 528"/>
+            <path class="link possible simulated" data-link-type="outlet" d="M480 300 L296 494"/>
+            <path class="link closed" data-link-type="echo" d="M480 300 L296 138"/>
+          </g>
+          <!-- linha Muse -> Vesta (estado real, atualizado pelo JS) -->
+          <path id="link-muse" class="link muse unknown" d="M158 300 L356 300" fill="none" stroke-width="3"/>
+          <circle id="flow-dot" r="5" fill="#a5f3fc" opacity="0">
+            <animateMotion id="flow-motion" dur="2.2s" repeatCount="indefinite" path="M158 300 L356 300"/>
+          </circle>
+
+          <!-- Muse -->
+          <g class="node muse-node">
+            <circle cx="110" cy="300" r="50" fill="url(#node-fill)" stroke="#38bdf8" stroke-width="2"/>
+            <g transform="translate(86 276)" fill="none" stroke="#bae6fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 5a3 3 0 0 1 3-3h30a3 3 0 0 1 3 3v20a3 3 0 0 1-3 3H18l-9 8v-8H7a3 3 0 0 1-3-3z" transform="scale(.92)"/>
+              <path d="M22 8l1.8 4.6L28.5 14l-4.7 1.4L22 20l-1.8-4.6L15.5 14l4.7-1.4z" fill="#22d3ee" stroke="none"/>
+            </g>
+            <text x="110" y="378" text-anchor="middle" class="node-name">Seu Muse</text>
+            <text x="110" y="398" text-anchor="middle" class="node-state">pensa e pede</text>
+          </g>
+
+          <!-- dispositivos em volta -->
+          <g class="node" data-device-type="xbox">
+            <circle cx="480" cy="92" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(456 68)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 18h20a10 10 0 0 1 9.6 13.2l-1.7 5.1a5 5 0 0 1-8.3 2.2L29 34H19l-4.6 4.5a5 5 0 0 1-8.3-2.2L4.4 31.2A10 10 0 0 1 14 18z"/>
+              <path d="M15 24v8M11 28h8"/><circle cx="33" cy="25" r="1.6" fill="#a9bfd1"/><circle cx="38" cy="30" r="1.6" fill="#a9bfd1"/>
+            </g>
+            <text x="480" y="162" text-anchor="middle" class="node-name">Xbox</text>
+            <text x="480" y="180" text-anchor="middle" class="node-state">possível plugar</text>
+          </g>
+
+          <g class="node" data-device-type="playstation">
+            <circle cx="672" cy="132" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(648 108)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="17" y="4" width="14" height="40" rx="7"/>
+              <path d="M24 4v40" stroke-opacity=".55"/>
+              <circle cx="24" cy="14" r="2.4"/>
+            </g>
+            <text x="672" y="202" text-anchor="middle" class="node-name">PlayStation</text>
+            <text x="672" y="220" text-anchor="middle" class="node-state">possível plugar</text>
+          </g>
+
+          <g class="node" data-device-type="chromecast">
+            <circle cx="800" cy="244" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(776 220)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="7" width="40" height="27" rx="3"/><path d="M18 42h12"/>
+              <path d="M10 29a8 8 0 0 1 8-8M10 22a15 15 0 0 1 15-15" stroke="#22d3ee"/>
+              <circle cx="11" cy="28" r="1.8" fill="#22d3ee" stroke="none"/>
+            </g>
+            <text x="800" y="314" text-anchor="middle" class="node-name">Chromecast</text>
+            <text x="800" y="332" text-anchor="middle" class="node-state">possível plugar</text>
+          </g>
+
+          <g class="node" data-device-type="firetv">
+            <circle cx="800" cy="388" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(776 364)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="7" width="40" height="27" rx="3"/><path d="M18 42h12"/>
+              <path d="M20 15l11 5.5-11 5.5z" fill="#fbbf24" stroke="none"/>
+            </g>
+            <text x="800" y="458" text-anchor="middle" class="node-name">Fire TV</text>
+            <text x="800" y="476" text-anchor="middle" class="node-state">possível plugar</text>
+          </g>
+
+          <g class="node" data-device-type="camera">
+            <circle cx="672" cy="500" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(648 476)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 30a18 14 0 0 1 36 0z"/><path d="M3 30h42"/>
+              <circle cx="24" cy="24" r="6"/><circle cx="24" cy="24" r="2.2" fill="#22d3ee" stroke="none"/>
+              <path d="M24 36v6M16 45h16"/>
+            </g>
+            <text x="672" y="570" text-anchor="middle" class="node-name">Câmera Wi-Fi</text>
+            <text x="672" y="588" text-anchor="middle" class="node-state">possível plugar</text>
+          </g>
+
+          <g class="node" data-device-type="ac">
+            <circle cx="480" cy="532" r="46" fill="url(#node-fill)" stroke="#3d6d87" stroke-width="1.6"/>
+            <g transform="translate(456 508)" fill="none" stroke="#a9bfd1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="8" width="40" height="16" rx="4"/><path d="M8 18h32"/>
+              <path d="M13 30c0 4-3 4-3 8M24 30c0 4-3 4-3 8M35 30c0 4-3 4-3 8" stroke="#38bdf8"/>
+            </g>
+            <text x="480" y="602" text-anchor="middle" class="node-name">Ar-condicionado Wi-Fi</text>
+          </g>
+
+          <g class="node" data-device-type="outlet">
+            <circle cx="288" cy="500" r="46" fill="url(#node-fill)" stroke="#6b5a2e" stroke-width="1.6"/>
+            <g transform="translate(264 476)" fill="none" stroke="#d6c08a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="10" y="6" width="28" height="36" rx="6"/>
+              <circle cx="19" cy="20" r="2"/><circle cx="29" cy="20" r="2"/>
+              <path d="M24 30v5"/>
+            </g>
+            <text x="288" y="570" text-anchor="middle" class="node-name">Tomada / interruptor</text>
+            <text x="288" y="588" text-anchor="middle" class="node-state simulated">simulado no protótipo</text>
+          </g>
+
+          <g class="node" data-device-type="echo">
+            <circle cx="288" cy="132" r="46" fill="url(#node-fill)" stroke="#5b3a44" stroke-width="1.6"/>
+            <g transform="translate(264 108)" fill="none" stroke="#c9a3ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 12a11 5 0 0 1 22 0v22a11 5 0 0 1-22 0z"/>
+              <ellipse cx="24" cy="12" rx="11" ry="5"/>
+              <path d="M15 20a9 4 0 0 0 18 0" stroke="#fb7185"/>
+            </g>
+            <text x="288" y="202" text-anchor="middle" class="node-name">Echo Dot</text>
+            <text x="288" y="220" text-anchor="middle" class="node-state closed">fechado p/ comando local</text>
+          </g>
+
+          <!-- Vesta no centro: ilustração do produto -->
+          <g id="vesta-center">
+            <ellipse cx="480" cy="362" rx="128" ry="15" fill="#000" opacity=".4"/>
+            <rect x="356" y="246" width="248" height="108" rx="30" fill="url(#case-body)" stroke="#2b6b8a" stroke-width="1.6"/>
+            <rect x="356" y="246" width="248" height="108" rx="30" fill="none" stroke="#7dd3fc" stroke-opacity=".3"/>
+            <circle id="vesta-ring" cx="412" cy="300" r="33" fill="url(#ring-glow)" filter="url(#soft-glow)"/>
+            <circle cx="412" cy="300" r="33" fill="none" stroke="#a5f3fc" stroke-width="2"/>
+            <circle cx="412" cy="300" r="20" fill="#082f3f" stroke="#155e75"/>
+            <circle cx="412" cy="300" r="5" fill="#cffafe"/>
+            <text x="460" y="298" fill="#e0f2fe" font-size="26" font-weight="800" letter-spacing="6">VESTA</text>
+            <text x="461" y="320" fill="#7fb3cc" font-size="10.5" letter-spacing="2">SUA CASA RESPONDE</text>
+            <g fill="#38bdf8" opacity=".45">
+              <circle cx="556" cy="268" r="2.1"/><circle cx="571" cy="268" r="2.1"/><circle cx="586" cy="268" r="2.1"/>
+              <circle cx="556" cy="280" r="2.1"/><circle cx="571" cy="280" r="2.1"/><circle cx="586" cy="280" r="2.1"/>
+            </g>
+            <rect x="404" y="352" width="32" height="7" rx="3.5" fill="#04121d" stroke="#2b6b8a"/>
+            <rect x="452" y="352" width="32" height="7" rx="3.5" fill="#04121d" stroke="#2b6b8a"/>
+            <text id="diagram-device-name" x="480" y="398" text-anchor="middle" class="node-name big">Nenhuma Vesta vinculada</text>
+            <text id="diagram-device-state" x="480" y="419" text-anchor="middle" class="node-state">vincule a primeira unidade abaixo</text>
+          </g>
+        </svg>
+        </div>
+
+        <ul class="legend">
+          <li><span class="swatch plugged"></span> Plugado e confirmado pela Vesta</li>
+          <li><span class="swatch probable"></span> Provável, ainda não confirmado</li>
+          <li><span class="swatch possible"></span> Possível plugar — ainda não descoberto</li>
+          <li><span class="swatch simulated"></span> Simulado no protótipo</li>
+          <li><span class="swatch closed"></span> Fechado para comando local</li>
+        </ul>
+        <p class="muted diagram-note" id="diagram-note">Nenhum aparelho foi reportado ainda, então todos aparecem como caminho possível. Toque em Procurar aparelhos no cartão da sua Vesta: o que ela encontrar e confirmar acende aqui — endereço de rede da casa nunca sai da Vesta.</p>
+      </section>
+
       <section class="card">
         <div class="section-title">
           <div>
@@ -55,7 +347,12 @@
       <section class="grid">
         <form id="bind-form" class="card">
           <h2>Vincular unidade</h2>
-          <p class="muted">O vínculo aqui autoriza esta conta no gateway. A credencial MQTT da unidade continua sendo criada e revogada no broker.</p>
+          <!-- DECISÃO PENDENTE (jornada, decisão 5): no produto, a unidade
+               chega reivindicada pelo código de ativação do cartão e este
+               identificador técnico some da frente do cliente. Enquanto o
+               código não é definido, o vínculo manual fica como caminho do
+               protótipo/modo avançado. -->
+          <p class="muted">Caminho do protótipo: no produto, a unidade chega reivindicada pelo código de ativação do cartão e ninguém digita identificador técnico. Por enquanto, o vínculo aqui autoriza esta conta no gateway; a credencial da unidade continua sendo criada e revogada no servidor.</p>
           <label>Identificador da Vesta
             <input id="bind-device-id" placeholder="vesta-abc123" pattern="vesta-[0-9a-f]{6}" required>
           </label>
@@ -67,9 +364,19 @@
         </form>
 
         <article class="card next-step">
-          <p class="eyebrow">PRÓXIMA ETAPA</p>
+          <p class="eyebrow">DESCOBERTA</p>
           <h2>Aparelhos da casa</h2>
-          <p>A descoberta de Xbox, Chromecast, Fire TV e câmeras é a Etapa 3 e ainda não foi feita. Esta tela não inventa aparelhos: quando a Vesta reportar nomes e tipos, eles aparecem aqui. Endereços da rede da casa ficam dentro da Vesta.</p>
+          <p>No cartão da sua Vesta, toque em <strong>Procurar aparelhos</strong>: ela procura na rede da casa e reporta só nome e tipo. Esta tela não inventa aparelhos — só acende no mapa o que estiver presente e confirmado; provável fica tracejado. Tomada e interruptor, por enquanto, só simulados; o Echo Dot é fechado para comando local.</p>
+          <ul class="device-types" id="device-types">
+            <li>Xbox <span class="tag">possível</span></li>
+            <li>PlayStation <span class="tag">possível</span></li>
+            <li>Chromecast <span class="tag">possível</span></li>
+            <li>Fire TV <span class="tag">possível</span></li>
+            <li>Câmera Wi-Fi <span class="tag">possível</span></li>
+            <li>Ar-condicionado Wi-Fi <span class="tag">possível</span></li>
+            <li>Tomada / interruptor <span class="tag simulated">simulado</span></li>
+            <li>Echo Dot <span class="tag closed">fechado</span></li>
+          </ul>
         </article>
       </section>
     </section>

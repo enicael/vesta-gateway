@@ -153,8 +153,12 @@ def make_handler(app: Application):
                     return
                 if method == "POST" and action == "commands":
                     body = self._read_json_body()
+                    target = body.get("target")
                     command = app.service.create_command(
-                        owner_id, device_id, str(body.get("command", ""))
+                        owner_id,
+                        device_id,
+                        str(body.get("command", "")),
+                        str(target) if target is not None else None,
                     )
                     status = 202 if command["status"] not in {
                         "success",

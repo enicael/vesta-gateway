@@ -53,6 +53,69 @@ const statusLabels = {
   duplicate: "duplicado, não reexecutado",
 };
 
+const typeLabels = {
+  xbox: "Xbox",
+  playstation: "PlayStation",
+  chromecast: "Chromecast",
+  firetv: "Fire TV",
+  camera: "Câmera Wi-Fi",
+  ac: "Ar-condicionado Wi-Fi",
+  outlet: "Tomada / interruptor",
+  echo: "Echo Dot",
+  unknown: "Aparelho desconhecido",
+};
+
+// Estado honesto de um aparelho reportado. Só presente + confirmado +
+// não simulado + não fechado acende verde; o resto tem nome próprio.
+function reportedKind(item) {
+  if (item.simulated) return "simulated";
+  if (item.type === "echo" || item.local_control === "closed") return "closed";
+  if (item.state === "present" && item.confidence === "confirmed") return "confirmed";
+  if (item.state === "present") return "probable";
+  return "absent";
+}
+
+const reportedKindLabels = {
+  confirmed: "plugado e confirmado",
+  probable: "provável, ainda não confirmado",
+  simulated: "simulado no protótipo",
+  closed: "fechado p/ comando local",
+  absent: "não confirmado agora",
+};
+
+function formatAgo(seconds) {
+  if (typeof seconds !== "number") return "confirmação sem tempo reportado";
+  if (seconds < 5) return "confirmado agora há pouco";
+  if (seconds < 60) return `confirmado há ${Math.floor(seconds)} s`;
+  if (seconds < 3600) return `confirmado há ${Math.floor(seconds / 60)} min`;
+  return `confirmado há ${Math.floor(seconds / 3600)} h`;
+}
+
+function reportedList(device) {
+  const reported = Array.isArray(device.reported_devices) ? device.reported_devices : [];
+  if (!reported.length) {
+    return `<p class="muted">Nenhum aparelho reportado ainda. Toque em Procurar aparelhos e a Vesta procura na rede da casa — só entra aqui o que ela encontrar e confirmar.</p>`;
+  }
+  const partial = device.reported_devices_state === "unverified"
+    ? `<p class="warning">Última procura sem confirmação completa: a lista pode estar parcial. Confira de novo antes de confiar.</p>`
+    : "";
+  const when = device.reported_devices_at
+    ? `<p class="muted">Último relato da Vesta: ${escapeHtml(formatTime(device.reported_devices_at))}. Endereço de rede da casa nunca sai da Vesta — aqui só nome e tipo.</p>`
+    : "";
+  const items = reported.map((item) => {
+    const kind = reportedKind(item);
+    return `
+      <li>
+        <div>
+          <strong>${escapeHtml(item.name || typeLabels[item.type] || "Aparelho")}</strong>
+          <small>${escapeHtml(typeLabels[item.type] || item.type || "")} · ${escapeHtml(formatAgo(item.last_confirmed_ago_s))}</small>
+        </div>
+        <span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>
+      </li>`;
+  }).join("");
+  return `${partial}<ul class="device-types reported">${items}</ul>${when}`;
+}
+
 function deviceCard(device) {
   const status = device.last_status || {};
   const wifi = status.wifi || {};
@@ -62,6 +125,9 @@ function deviceCard(device) {
     ? "vínculo revogado"
     : device.online === true ? "online" : device.online === false ? "offline" : "estado ainda desconhecido";
   const commands = state.commands.get(device.device_id) || [];
+  const searching = commands.some((command) =>
+    ["device.discover", "device.presence"].includes(command.command) &&
+    ["queued", "sent", "received", "processing"].includes(command.status));
   const history = commands.length ? commands.map((command) => `
     <div class="command">
       <div>
@@ -92,10 +158,162 @@ function deviceCard(device) {
     </div>
     <div class="actions">
       <button class="primary" data-action="status" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" ? "disabled" : ""}>Pedir status agora</button>
+      <button data-action="discover" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" || searching ? "disabled" : ""}>${searching ? "Procurando aparelhos…" : "Procurar aparelhos"}</button>
+      <button data-action="presence" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" || searching ? "disabled" : ""}>Conferir presença</button>
       ${device.binding_status === "active" ? `<button class="danger" data-action="revoke" data-device="${escapeHtml(device.device_id)}">Revogar vínculo</button>` : ""}
     </div>
+    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device)}</div>
     <div class="history"><h4>Histórico de comandos</h4>${history}</div>
   </article>`;
+}
+
+function updateDiagram(me) {
+  const center = $("#vesta-center");
+  const nameEl = $("#diagram-device-name");
+  const stateEl = $("#diagram-device-state");
+  const link = $("#link-muse");
+  const flow = $("#flow-dot");
+  if (!center || !nameEl || !stateEl || !link) return;
+
+  const active = state.devices.find((d) => d.binding_status === "active") || state.devices[0];
+  center.classList.remove("online", "offline", "unknown");
+  link.classList.remove("online", "offline", "unknown");
+
+  if (!active) {
+    center.classList.add("unknown");
+    link.classList.add("unknown");
+    nameEl.textContent = "Nenhuma Vesta vinculada";
+    stateEl.textContent = "vincule a primeira unidade abaixo";
+    if (flow) flow.setAttribute("opacity", "0");
+  } else {
+    const online = active.online === true;
+    const known = active.online === true || active.online === false;
+    center.classList.add(online ? "online" : known ? "offline" : "unknown");
+    // A linha Muse->Vesta só acende cheia com broker conectado E unidade online.
+    link.classList.add(me.mqtt_connected && online ? "online" : known || !me.mqtt_connected ? "offline" : "unknown");
+    nameEl.textContent = active.display_name || active.device_id;
+    stateEl.textContent = active.binding_status === "revoked"
+      ? `${active.device_id} · vínculo revogado`
+      : online ? `${active.device_id} · online, confirmada`
+      : known ? `${active.device_id} · offline no último sinal`
+      : `${active.device_id} · estado ainda desconhecido`;
+    if (flow) flow.setAttribute("opacity", me.mqtt_connected && online ? "1" : "0");
+  }
+
+  // Aparelhos: só acende o que a Vesta reportou de verdade. Confirmado
+  // aceso verde; provável tracejado; simulado âmbar; Echo fechado rosa;
+  // ausente ou sem report volta ao estado honesto, sem presença eterna.
+  const defaultLabels = {
+    xbox: "possível plugar",
+    playstation: "possível plugar",
+    chromecast: "possível plugar",
+    firetv: "possível plugar",
+    camera: "possível plugar",
+    ac: "possível plugar",
+    outlet: "simulado no protótipo",
+    echo: "fechado p/ comando local",
+  };
+  const kindRank = { confirmed: 4, probable: 3, simulated: 2, closed: 1, absent: 0 };
+  const bestByType = new Map();
+  const reportedItems =
+    active && active.binding_status === "active" && Array.isArray(active.reported_devices)
+      ? active.reported_devices
+      : [];
+  for (const item of reportedItems) {
+    const type = String(item.type || "").toLowerCase();
+    const kind = reportedKind(item);
+    if (!bestByType.has(type) || kindRank[kind] > kindRank[bestByType.get(type)]) {
+      bestByType.set(type, kind);
+    }
+  }
+  document.querySelectorAll("#diagram .node[data-device-type]").forEach((node) => {
+    const type = node.dataset.deviceType;
+    const kind = bestByType.get(type);
+    node.classList.remove("plugged", "probable", "simulated-reported", "closed-reported");
+    const label = node.querySelector(".node-state");
+    if (kind === "confirmed") {
+      node.classList.add("plugged");
+      if (label) label.textContent = "plugado e confirmado";
+    } else if (kind === "probable") {
+      node.classList.add("probable");
+      if (label) label.textContent = "provável, ainda não confirmado";
+    } else if (kind === "simulated") {
+      node.classList.add("simulated-reported");
+      if (label) label.textContent = "simulado no protótipo";
+    } else if (kind === "closed") {
+      node.classList.add("closed-reported");
+      if (label) label.textContent = "fechado p/ comando local";
+    } else if (kind === "absent") {
+      if (label) label.textContent = "não confirmado agora";
+    } else if (label) {
+      label.textContent = defaultLabels[type] || "possível plugar";
+    }
+  });
+  document.querySelectorAll("#diagram .link[data-link-type]").forEach((linkEl) => {
+    const kind = bestByType.get(linkEl.dataset.linkType);
+    linkEl.classList.toggle("plugged", kind === "confirmed");
+    linkEl.classList.toggle("probable", kind === "probable");
+  });
+
+  // Nota e catálogo de tipos acompanham o relato real, sem fingir.
+  const note = $("#diagram-note");
+  if (note) {
+    note.textContent = reportedItems.length
+      ? `A Vesta reportou ${reportedItems.length} aparelho(s) no último relato. Só acende verde o que está presente e confirmado; provável fica tracejado, simulado âmbar e Echo fechado. Endereço de rede da casa nunca sai da Vesta.`
+      : "Nenhum aparelho foi reportado ainda, então todos aparecem como caminho possível. Toque em Procurar aparelhos no cartão da sua Vesta: o que ela encontrar e confirmar acende aqui — endereço de rede da casa nunca sai da Vesta.";
+  }
+  const typesList = $("#device-types");
+  if (typesList) {
+    typesList.innerHTML = Object.keys(typeLabels)
+      .filter((type) => type !== "unknown")
+      .map((type) => {
+        const kind = bestByType.get(type);
+        const tag = kind
+          ? `<span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>`
+          : type === "outlet"
+            ? `<span class="tag simulated">simulado</span>`
+            : type === "echo"
+              ? `<span class="tag closed">fechado</span>`
+              : `<span class="tag">possível</span>`;
+        return `<li>${escapeHtml(typeLabels[type])} ${tag}</li>`;
+      })
+      .join("");
+  }
+}
+
+// Jornada de primeira instalação: tela de espera que percebe a unidade
+// chegando e muda sozinha (o apontamento automático confiável do desenho).
+// Estados honestos: sem unidade ou sem confirmação = esperando; online
+// reportado = chegou. Nada aqui inventa chegada.
+function updateArrival(me) {
+  const banner = $("#arrival-banner");
+  const title = $("#arrival-title");
+  const text = $("#arrival-text");
+  const address = $("#portal-address");
+  if (address) address.textContent = window.location.origin;
+  if (!banner || !title || !text) return;
+
+  const active = state.devices.find((d) => d.binding_status === "active");
+  banner.classList.remove("waiting", "arrived", "offline");
+  if (!active) {
+    banner.classList.add("waiting");
+    title.textContent = "Esperando sua Vesta…";
+    text.textContent = "Deixe esta tela aberta e siga os passos abaixo. Quando a Vesta entrar no ar e confirmar com o servidor, esta tela muda sozinha para “Sua Vesta chegou”.";
+  } else if (active.online === true) {
+    banner.classList.add("arrived");
+    title.textContent = "Sua Vesta chegou";
+    text.textContent = `${active.display_name || active.device_id} está online e confirmada. Veja o mapa da casa abaixo — os aparelhos aparecem conforme forem encontrados e confirmados.`;
+  } else if (active.online === false) {
+    banner.classList.add("offline");
+    title.textContent = "Sua Vesta está offline no último sinal";
+    text.textContent = "Confira se ela está ligada na tomada e perto do roteador. Esta tela continua olhando e muda sozinha quando ela voltar.";
+  } else {
+    banner.classList.add("waiting");
+    title.textContent = "Esperando sua Vesta confirmar…";
+    text.textContent = me.mqtt_connected
+      ? "A unidade está vinculada, mas ainda não confirmou presença. Deixe esta tela aberta; ela muda sozinha quando a confirmação chegar."
+      : "O servidor ainda não está falando com o canal das unidades, então nenhuma chegada pode ser confirmada agora. Esta tela continua olhando.";
+  }
 }
 
 async function refresh() {
@@ -114,6 +332,8 @@ async function refresh() {
 
   $("#devices").innerHTML = state.devices.map(deviceCard).join("");
   $("#devices-empty").hidden = state.devices.length !== 0;
+  updateDiagram(me);
+  updateArrival(me);
 }
 
 async function showApp() {
@@ -188,6 +408,18 @@ $("#devices").addEventListener("click", async (event) => {
       await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: "POST",
         body: { command: "system.status" },
+      });
+    }
+    if (button.dataset.action === "discover") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: { command: "device.discover" },
+      });
+    }
+    if (button.dataset.action === "presence") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: { command: "device.presence" },
       });
     }
     if (button.dataset.action === "revoke") {

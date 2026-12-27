@@ -5,9 +5,10 @@ porteiro entre a conta do dono e a Vesta. Ele não é proxy genérico, não
 conhece endereços dos aparelhos da casa e só publica comandos da lista
 fechada do protocolo.
 
-Nesta primeira versão, o único comando executável é `system.status`, que é o
-único implementado no firmware Etapa 2. Descoberta de aparelhos continua
-sendo a Etapa 3 e não é prometida pela tela.
+Comandos executáveis: `system.status`, `device.discover` e
+`device.presence` (Etapa 3). Ação sobre aparelho (`device.wake`,
+`device.power.on/off`) continua não implementada e é recusada com erro
+claro, nunca fingida.
 
 ## O que ele faz
 
@@ -25,6 +26,16 @@ sendo a Etapa 3 e não é prometida pela tela.
 - Remoção de `wifi.ip` e campos sensíveis semelhantes antes de persistir ou
   mostrar respostas. O firmware atual envia o IP da própria Vesta em
   `system.status`; o gateway não transforma isso em mapa da casa.
+- Descoberta e presença com alvos fechados (`lan`; `all`, `tomada-simulada`,
+  `echo-dot`), validade de até 120 s e histórico com estado final.
+- Lista de aparelhos reportados persistida por unidade só com nome, tipo,
+  estado, confiança, tempo desde a última confirmação, `simulated` e
+  controle local. IP, MAC, SSID e qualquer campo extra são removidos antes
+  de persistir, mesmo se a resposta trouxer. Simulado nunca vira confirmado
+  e Echo é sempre fechado para comando local.
+- Frontend com botão "Procurar aparelhos", "Conferir presença", lista
+  reportada e mapa com estados honestos: confirmado aceso, provável
+  tracejado, simulado âmbar, Echo fechado rosa, nada acendendo sem report.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
@@ -72,9 +83,11 @@ não simulação de sucesso.
 python3 -m unittest discover -s tests -v
 ```
 
-Os testes cobrem envelope, ida e volta simulada de `system.status`, remoção
-do IP, duplicado ambíguo, unidade desconhecida/revogada, comandos fechados,
-login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.
+Os testes cobrem envelope, ida e volta simulada de `system.status`,
+descoberta/presença com resposta simulada e limpeza de endereço da casa,
+remoção do IP, duplicado ambíguo, unidade desconhecida/revogada, comandos
+fechados, migração do banco, login/CSRF/vínculo por HTTP e cliente MQTT
+contra um broker falso local.
 
 ## Subida no servidor
 

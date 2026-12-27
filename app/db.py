@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS devices (
     last_status_state TEXT,
     last_status_reason TEXT,
     last_status_at INTEGER,
+    reported_devices_json TEXT,
+    reported_devices_at INTEGER,
+    reported_devices_state TEXT,
+    reported_devices_command TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     revoked_at INTEGER
@@ -88,7 +92,24 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Colunas novas em banco já existente (a stack roda com volume)."""
+        existing = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(devices)")
+        }
+        for column, kind in (
+            ("reported_devices_json", "TEXT"),
+            ("reported_devices_at", "INTEGER"),
+            ("reported_devices_state", "TEXT"),
+            ("reported_devices_command", "TEXT"),
+        ):
+            if column not in existing:
+                self._conn.execute(
+                    f"ALTER TABLE devices ADD COLUMN {column} {kind}"
+                )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
