@@ -10,7 +10,9 @@ Comandos executáveis: `system.status`, `device.discover`,
 `device.wake` e `device.power.on`, abrir aplicativo pelo nome da
 Etapa 5, `device.app.open`, só para o alvo fechado `fire-tv-stick`, e
 tocar/parar no Chromecast da Etapa 6, `device.media`, só para o alvo
-fechado `sala-de-estar`. Desligar (`device.power.off`) e `firmware.update`
+fechado `sala-de-estar`, e acordar o Xbox Series S, `device.wake` ou
+`device.power.on` só para o alvo fechado `xbox-series-s` e só com a
+ação `wake`. Desligar (`device.power.off`) e `firmware.update`
 continuam não implementados e são recusados com erro claro, nunca
 fingidos.
 
@@ -56,9 +58,10 @@ fingidos.
   também são alinhados, simulado e fechado sem fingir presença.
 - Cada aparelho reportado aparece com o desenho SVG próprio do tipo
   (mesmos ícones do Mapa da casa) e é clicável: abre as interações
-  dele. Fire TV mostra o controle (acordar, teclas, abrir aplicativo) e
-  Chromecast mostra tocar/parar; os demais mostram tipo, estado, última
-  confirmação, confiança e controle local, com conferir
+  dele. Fire TV mostra o controle (acordar, teclas, abrir aplicativo),
+  Chromecast mostra tocar/parar e Xbox mostra acordar; os demais
+  mostram tipo, estado, última confirmação, confiança e controle
+  local, com conferir
   presença/procurar de novo, sem inventar
   comando que a placa não executa. Echo continua fechado e simulados
   marcados. Enquanto o Fire TV não for reportado, o controle dele
@@ -118,12 +121,27 @@ fingidos.
   real. A resposta persistida é allowlist (alvo fechado, ação, mídia,
   estado fechado do reprodutor, `state_confirmed`, duplicado):
   endereço da casa ou campo extra não persistem nem aparecem.
+- Xbox Series S: botão "Acordar Xbox" no painel de interações do Xbox
+  reportado. O comando é o mesmo fechado do Fire TV (`device.wake` ou
+  `device.power.on`), mas só com o alvo canônico `xbox-series-s` e só a
+  ação `wake` em `params.action` — navegação continua sendo só do Fire
+  TV, e alvo/ação fora da lista e campo extra são recusados com 422 e
+  nada é publicado. A Vesta confere o estado primeiro: já ligado é
+  sucesso imediato; dormindo, só sucesso com o Xbox confirmando que
+  ligou (`state_confirmed`). Sem o Live ID local aprendido é
+  `unverified` com `xbox_live_id_not_learned` e a orientação de ligar o
+  Xbox uma vez e procurar aparelhos para a Vesta aprender; em Economia
+  de Energia é `unverified` com `xbox_wake_not_confirmed`. Nunca vira
+  sucesso sem confirmação, e duplicado ambíguo continua exigindo
+  conferir o estado real. A resposta persistida é allowlist (alvo
+  fechado, ação, `state_confirmed`, duplicado): IP, MAC, SSID, Live ID
+  ou campo extra não persistem nem aparecem.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
 ## Envelope publicado
 
-Formato do envelope do firmware (Etapas 2 a 6). Comandos sem ação levam
+Formato do envelope do firmware (Etapas 2 a 6 e acordar o Xbox). Comandos sem ação levam
 `params` vazio; ação no Fire TV Stick leva só a ação tipada, por exemplo
 `"command": "device.wake", "target": "fire-tv-stick",
 "params": {"action": "wake"}`; abrir aplicativo leva só o aplicativo
@@ -131,7 +149,9 @@ tipado, `"command": "device.app.open", "target": "fire-tv-stick",
 "params": {"app": "prime-video"}`; tocar no Chromecast leva a ação
 obrigatória e a mídia opcional, `"command": "device.media",
 "target": "sala-de-estar",
-"params": {"action": "play", "media": "demo-video"}`:
+"params": {"action": "play", "media": "demo-video"}`; acordar o Xbox
+leva só a ação `wake`, `"command": "device.wake",
+"target": "xbox-series-s", "params": {"action": "wake"}`:
 
 ```json
 {
@@ -181,7 +201,9 @@ exportação do log completo sem vazar endereço,
 acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
 aplicativo com tabela fechada e confirmação de abertura, tocar/parar
 no Chromecast com ação obrigatória, mídia da tabela fechada e
-confirmação de reprodução/parada, autorização
+confirmação de reprodução/parada, acordar o Xbox só com alvo e ação
+fechados e os motivos honestos de Live ID não aprendido e de acordar
+não confirmado, autorização
 pendente honesta, remoção do IP, duplicado ambíguo, unidade
 desconhecida/revogada, comandos fechados, migração do banco,
 login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.

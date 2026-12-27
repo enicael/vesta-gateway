@@ -113,6 +113,7 @@ function commandLabel(command) {
     return `Fire Stick · abrir ${app}`;
   }
   if (["device.wake", "device.power.on"].includes(command.command)) {
+    if (command.target === "xbox-series-s") return "Xbox · acordar";
     const action = fireActionLabels[command.action] || command.action || "acordar";
     return `Fire Stick · ${action}`;
   }
@@ -231,6 +232,60 @@ function castState(command) {
   return { kind: "failed", text: `O comando ${statusLabels[command.status] || command.status}. Confira a TV e tente de novo.` };
 }
 
+// Estado honesto do último comando de acordar o Xbox. Confirmado só com
+// success + state_confirmed da placa; sem Live ID aprendido e sem
+// confirmação de que ligou têm nome e orientação próprios. Nada aqui
+// presume que o Xbox ligou.
+function xboxState(command) {
+  if (!command) {
+    return {
+      kind: "idle",
+      text: "Nenhum comando enviado ainda. Toque em Acordar Xbox: a Vesta confere o estado primeiro e só confirma depois que o Xbox responder que ligou — nada aqui presume que ele ligou.",
+    };
+  }
+  const data = command.response_data || {};
+  if (["queued", "sent", "received", "processing"].includes(command.status)) {
+    return { kind: "waiting", text: "Comando enviado, aguardando a confirmação da Vesta…" };
+  }
+  if (command.status === "success" && data.state_confirmed === true) {
+    return { kind: "success", text: "Confirmado pela Vesta: o Xbox está ligado e o estado foi conferido." };
+  }
+  if (command.status === "success") {
+    return { kind: "unverified", text: "A Vesta respondeu sucesso, mas sem a confirmação de estado do Xbox. Confira o console antes de confiar." };
+  }
+  if (
+    command.status === "unverified" &&
+    command.reason === "xbox_live_id_not_learned"
+  ) {
+    return {
+      kind: "unverified",
+      text: "A Vesta ainda não aprendeu o Xbox. Ligue o Xbox uma vez, toque em Procurar aparelhos para a Vesta aprender, e depois tente acordar de novo.",
+    };
+  }
+  if (
+    command.status === "unverified" &&
+    command.reason === "xbox_wake_not_confirmed"
+  ) {
+    return {
+      kind: "unverified",
+      text: "Sem confirmação de que o Xbox ligou. Se ele estiver em Economia de Energia, ele não acorda pela rede: confira o modo de energia nas configurações do console e tente de novo.",
+    };
+  }
+  if (command.status === "unverified") {
+    return { kind: "unverified", text: "Sem confirmação completa de que o Xbox ligou. Confira o console e tente de novo se precisar." };
+  }
+  if (command.status === "timeout") {
+    return { kind: "timeout", text: "Sem resposta no prazo. Confira se o Xbox está na tomada e na mesma rede da Vesta, e tente de novo." };
+  }
+  if (command.status === "duplicate" && command.needs_real_state_check) {
+    return { kind: "unverified", text: "Duplicado ambíguo: confira o estado real do Xbox antes de tentar de novo. Não é sucesso automático." };
+  }
+  if (command.status === "duplicate") {
+    return { kind: "unverified", text: "Comando duplicado, não reexecutado." };
+  }
+  return { kind: "failed", text: `O comando ${statusLabels[command.status] || command.status}. Confira o console e tente de novo.` };
+}
+
 function commandStatusLabel(command) {
   const data = command.response_data || {};
   if (
@@ -250,6 +305,18 @@ function commandStatusLabel(command) {
     command.reason === "app_open_not_confirmed"
   ) {
     return "sem confirmação de abertura";
+  }
+  if (
+    command.status === "unverified" &&
+    command.reason === "xbox_live_id_not_learned"
+  ) {
+    return "Xbox ainda não aprendido";
+  }
+  if (
+    command.status === "unverified" &&
+    command.reason === "xbox_wake_not_confirmed"
+  ) {
+    return "sem confirmação de que o Xbox ligou";
   }
   if (
     command.status === "unverified" &&
@@ -382,16 +449,32 @@ function castControl(device, castCommands) {
       <p class="cast-state ${escapeHtml(cast.kind)}" role="status">${escapeHtml(cast.text)}</p>`;
 }
 
+// Controle do Xbox, no painel do aparelho reportado: acordar pela rede
+// da casa, com o estado honesto do último comando. Só o alvo fechado e
+// a ação wake saem daqui; nenhum endereço ou identificador do console.
+function xboxControl(device, xboxCommands) {
+  const xboxBusy = xboxCommands.some((command) =>
+    ["queued", "sent", "received", "processing"].includes(command.status));
+  const xbox = xboxState(xboxCommands[0]);
+  const xboxDisabled = device.binding_status !== "active" || xboxBusy ? "disabled" : "";
+  return `
+      <p class="muted">A Vesta acorda o Xbox pela rede da casa, conferindo o estado primeiro: se ele já estiver ligado, confirma na hora; se estiver dormindo, só confirma quando ele responder que ligou.</p>
+      <div class="actions xbox-actions">
+        <button class="primary" data-action="xbox-wake" data-device="${escapeHtml(device.device_id)}" ${xboxDisabled}>${xboxBusy ? "Aguardando confirmação…" : "Acordar Xbox"}</button>
+      </div>
+      <p class="xbox-state ${escapeHtml(xbox.kind)}" role="status">${escapeHtml(xbox.text)}</p>`;
+}
+
 // Interações possíveis de um aparelho reportado. Controlável mostra o
 // controle; o resto mostra a informação honesta dele e o que dá para
 // fazer, sem inventar comando que a placa não executa.
-function reportedPanel(device, item, fireCommands, searching, castCommands) {
+function reportedPanel(device, item, fireCommands, searching, castCommands, xboxCommands) {
   const kind = reportedKind(item);
   const controlLabel = item.simulated
     ? "simulado — nenhum comando real sai daqui"
     : item.type === "echo" || item.local_control === "closed"
       ? "fechado para comando local"
-      : item.type === "firetv" || item.type === "chromecast"
+      : item.type === "firetv" || item.type === "chromecast" || item.type === "xbox"
         ? "disponível pelo controle abaixo"
         : "ainda sem comando nesta etapa";
   const details = `
@@ -407,6 +490,9 @@ function reportedPanel(device, item, fireCommands, searching, castCommands) {
   }
   if (item.type === "chromecast" && !item.simulated) {
     return `<div class="reported-panel">${details}${castControl(device, castCommands || [])}</div>`;
+  }
+  if (item.type === "xbox" && !item.simulated) {
+    return `<div class="reported-panel">${details}${xboxControl(device, xboxCommands || [])}</div>`;
   }
   let note;
   if (item.simulated) {
@@ -430,7 +516,7 @@ function reportedPanel(device, item, fireCommands, searching, castCommands) {
     </div>`;
 }
 
-function reportedList(device, fireCommands, searching, castCommands) {
+function reportedList(device, fireCommands, searching, castCommands, xboxCommands) {
   const reported = Array.isArray(device.reported_devices) ? device.reported_devices : [];
   if (!reported.length) {
     return `<p class="muted">Nenhum aparelho reportado ainda. Toque em Procurar aparelhos e a Vesta procura na rede da casa — só entra aqui o que ela encontrar e confirmar.</p>`;
@@ -458,7 +544,7 @@ function reportedList(device, fireCommands, searching, castCommands) {
           <span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>
           <span class="reported-chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
         </button>
-        ${open ? reportedPanel(device, item, fireCommands, searching, castCommands) : ""}
+        ${open ? reportedPanel(device, item, fireCommands, searching, castCommands, xboxCommands) : ""}
       </li>`;
   }).join("");
   return `${partial}<ul class="device-types reported">${items}</ul>${when}`;
@@ -477,9 +563,14 @@ function deviceCard(device) {
     ["device.discover", "device.presence"].includes(command.command) &&
     ["queued", "sent", "received", "processing"].includes(command.status));
   const fireCommands = commands.filter((command) =>
-    ["device.wake", "device.power.on", "device.app.open"].includes(command.command));
+    command.command === "device.app.open" ||
+    (["device.wake", "device.power.on"].includes(command.command) &&
+      command.target === "fire-tv-stick"));
   const castCommands = commands.filter((command) =>
     command.command === "device.media");
+  const xboxCommands = commands.filter((command) =>
+    ["device.wake", "device.power.on"].includes(command.command) &&
+    command.target === "xbox-series-s");
   const reportedItems = Array.isArray(device.reported_devices) ? device.reported_devices : [];
   const fireReported = reportedItems.some((item) => item.type === "firetv" && !item.simulated);
   const historyExpanded = state.historyExpanded.has(device.device_id);
@@ -524,7 +615,7 @@ function deviceCard(device) {
       <p class="muted">Ele ainda não foi reportado pela Vesta nesta lista. O controle fica aqui para a primeira autorização na TV; depois que ele for descoberto, o controle mora no aparelho, na lista abaixo.</p>
       ${fireControl(device, fireCommands)}
     </div>`}
-    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device, fireCommands, searching, castCommands)}</div>
+    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device, fireCommands, searching, castCommands, xboxCommands)}</div>
     <div class="history">
       <div class="history-head">
         <h4>Histórico de comandos</h4>
@@ -841,6 +932,12 @@ $("#devices").addEventListener("click", async (event) => {
       await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: "POST",
         body: { command: "device.wake", target: "fire-tv-stick", action: "wake" },
+      });
+    }
+    if (button.dataset.action === "xbox-wake") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: { command: "device.wake", target: "xbox-series-s", action: "wake" },
       });
     }
     if (button.dataset.action === "fire-app") {

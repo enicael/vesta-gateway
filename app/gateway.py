@@ -39,13 +39,16 @@ IMPLEMENTED_COMMANDS = {
 # Alvos fechados por comando: nenhum parâmetro de fora vira endereço, porta
 # ou payload livre. Os alvos de descoberta/presença são os que o firmware
 # Etapa 3 (0.3.0-stage3) espera no envelope; na Etapa 4 (0.4.0-stage4) o
-# único alvo de ação é o Fire TV Stick, resolvido dentro da casa.
+# alvo de ação é o Fire TV Stick, resolvido dentro da casa. Acordar o
+# Xbox Series S entra no mesmo comando fechado, só com o alvo canônico
+# xbox-series-s e só a ação wake (ver TARGET_ACTIONS): nome amigável,
+# endereço ou Live ID de fora nunca viram alvo.
 COMMAND_TARGETS = {
     "system.status": {"self"},
     "device.discover": {"lan"},
     "device.presence": {"all", "tomada-simulada", "echo-dot"},
-    "device.wake": {"fire-tv-stick"},
-    "device.power.on": {"fire-tv-stick"},
+    "device.wake": {"fire-tv-stick", "xbox-series-s"},
+    "device.power.on": {"fire-tv-stick", "xbox-series-s"},
     "device.app.open": {"fire-tv-stick"},
     # Etapa 6: o Chromecast da sala, resolvido dentro da casa. O gateway
     # só envia este valor canônico; nome amigável, endereço ou porta de
@@ -77,6 +80,14 @@ FIRE_TV_ACTIONS = {
     "home",
 }
 ACTION_ALIASES = {"ok": "select", "confirm": "select"}
+# Acordar o Xbox Series S: só wake, sem navegação. O firmware confere o
+# estado primeiro — já ligado é sucesso imediato; dormindo, só sucesso
+# com o Xbox confirmando que ligou. Sem Live ID local aprendido ou em
+# Economia de Energia, volta unverified com motivo próprio, nunca
+# sucesso. O Live ID fica só na Vesta: não sai do gateway nem entra nele.
+XBOX_ACTIONS = {
+    "wake",
+}
 # Ações fechadas da Etapa 6 (0.6.0-stage6), passadas de forma tipada em
 # params.action: tocar e parar no Chromecast. A ação é obrigatória —
 # sem padrão escondido, o comando não sai. Nada de URL, endereço ou
@@ -95,6 +106,16 @@ COMMAND_ACTIONS = {
     "device.wake": FIRE_TV_ACTIONS,
     "device.power.on": {"wake"},
     "device.media": MEDIA_ACTIONS,
+}
+# A ação permitida depende do alvo: navegar é só do Fire TV Stick; no
+# Xbox, device.wake e device.power.on só acordam. Sem esta tabela, uma
+# tecla de navegação passaria para o Xbox pelo comando compartilhado.
+TARGET_ACTIONS = {
+    ("device.wake", "fire-tv-stick"): FIRE_TV_ACTIONS,
+    ("device.wake", "xbox-series-s"): XBOX_ACTIONS,
+    ("device.power.on", "fire-tv-stick"): {"wake"},
+    ("device.power.on", "xbox-series-s"): XBOX_ACTIONS,
+    ("device.media", "sala-de-estar"): MEDIA_ACTIONS,
 }
 DEFAULT_ACTIONS = {
     "device.wake": "wake",
@@ -135,6 +156,8 @@ KNOWN_DEVICE_ACTION_REASONS = {
     "cast_timeout",
     "cast_not_found",
     "cast_unreachable",
+    "xbox_live_id_not_learned",
+    "xbox_wake_not_confirmed",
     "duplicate_after_ambiguous_interruption",
     "device_offline",
     "broker_unavailable",
@@ -195,6 +218,11 @@ REDACTED_KEYS = {
     "secret",
     "mqtt_uri",
     "uri",
+    # O Live ID do Xbox é aprendido e guardado só dentro da casa; se um
+    # dia vier numa resposta, morre aqui como endereço da casa.
+    "live_id",
+    "liveid",
+    "xbox_live_id",
 }
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
@@ -504,14 +532,19 @@ def clean_reported_devices(data: Any) -> list[dict] | None:
     return cleaned
 
 
-def normalize_action(command: str, action: Any) -> str | None:
+def normalize_action(
+    command: str, action: Any, target: str | None = None
+) -> str | None:
     """Ação tipada e fechada do comando, ou None se o comando não tem ação.
 
     Levanta GatewayError para ação fora da tabela, ação em comando que não
     aceita ação, ausência onde a ação é obrigatória, ou tipo errado.
-    Apelidos ok/confirm viram select.
+    Apelidos ok/confirm viram select. Com alvo informado, vale a tabela
+    do alvo: no Xbox só wake, mesmo em device.wake.
     """
-    allowed = COMMAND_ACTIONS.get(command)
+    allowed = TARGET_ACTIONS.get((command, target)) if target else None
+    if allowed is None:
+        allowed = COMMAND_ACTIONS.get(command)
     if allowed is None:
         if action is not None:
             raise GatewayError(
@@ -609,10 +642,14 @@ def clean_device_action_data(
 
     Só alvo fechado, ação/aplicativo/mídia tipados, confirmação de estado,
     de abertura e de reprodução/parada e os marcadores de autorização
-    pendente/duplicado. IP, MAC, SSID, hostname, endereço do aparelho ou
-    qualquer campo extra morrem aqui, antes de persistir ou expor.
+    pendente/duplicado. IP, MAC, SSID, hostname, Live ID, endereço do
+    aparelho ou qualquer campo extra morrem aqui, antes de persistir ou
+    expor. Alvo fora da lista fechada também não aparece.
     """
-    data: dict[str, Any] = {"target": target}
+    closed_targets = set().union(*COMMAND_TARGETS.values())
+    data: dict[str, Any] = {
+        "target": target if target in closed_targets else "unknown"
+    }
     if action in FIRE_TV_ACTIONS or action in MEDIA_ACTIONS:
         data["action"] = action
     if app in FIRE_TV_APPS:
@@ -660,9 +697,10 @@ def build_envelope(
     app: str | None = None,
     media: str | None = None,
 ) -> dict[str, Any]:
-    """Envelope exato aceito pelo firmware (Etapas 2, 3, 4, 5 e 6)."""
+    """Envelope exato aceito pelo firmware (Etapas 2 a 6 e acordar o Xbox)."""
     issued = now_epoch() if now is None else now
-    normalized_action = normalize_action(command, action)
+    resolved_target = target or DEFAULT_TARGETS.get(command, "self")
+    normalized_action = normalize_action(command, action, resolved_target)
     normalized_app = normalize_app(command, app)
     normalized_media = normalize_media(command, normalized_action, media)
     if normalized_app:
@@ -680,7 +718,7 @@ def build_envelope(
         "command_id": command_id or f"cmd-{secrets.token_hex(12)}",
         "vesta_id": device_id,
         "command": command,
-        "target": target or DEFAULT_TARGETS.get(command, "self"),
+        "target": resolved_target,
         "timeout_ms": timeout_ms,
         "expires_at": issued + min(ttl_seconds, MAX_COMMAND_TTL_SECONDS),
         "params": params,
@@ -871,7 +909,7 @@ class GatewayService:
             raise GatewayError(
                 422, "unknown_target", "alvo fora da lista fechada deste comando"
             )
-        normalized_action = normalize_action(command, action)
+        normalized_action = normalize_action(command, action, target)
         normalized_app = normalize_app(command, app)
         normalized_media = normalize_media(command, normalized_action, media)
 
@@ -1010,8 +1048,19 @@ class GatewayService:
         return self._command_to_dict(row)
 
     def _command_to_dict(self, row) -> dict:
+        # Alvo re-limpo na leitura: fora da lista fechada do comando (banco
+        # antigo ou editado à mão), não aparece — endereço da casa não sai
+        # nem como alvo no histórico ou na exportação.
+        target = row["target"]
+        if target not in COMMAND_TARGETS.get(row["command"], set()):
+            target = "unknown"
         action = row["action"] if "action" in row.keys() else None
         if action not in FIRE_TV_ACTIONS and action not in MEDIA_ACTIONS:
+            action = None
+        # Ação também é do alvo: tecla de navegação não aparece num
+        # comando do Xbox, mesmo gravada à mão no banco.
+        allowed_actions = TARGET_ACTIONS.get((row["command"], target))
+        if allowed_actions is not None and action not in allowed_actions:
             action = None
         app = row["app"] if "app" in row.keys() else None
         if app not in FIRE_TV_APPS:
@@ -1034,7 +1083,7 @@ class GatewayService:
             # não expõe endereço da casa pela API.
             if row["command"] in DEVICE_ACTION_COMMANDS:
                 response_data = clean_device_action_data(
-                    action, raw_response, reason, app, media, row["target"]
+                    action, raw_response, reason, app, media, target
                 )
             elif row["command"] in {"device.discover", "device.presence"}:
                 reported = clean_reported_devices(raw_response)
@@ -1058,7 +1107,7 @@ class GatewayService:
             "command_id": row["command_id"],
             "device_id": row["device_id"],
             "command": row["command"],
-            "target": row["target"],
+            "target": target,
             "action": action,
             "app": app,
             "media": media,
