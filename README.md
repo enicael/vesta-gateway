@@ -7,8 +7,10 @@ fechada do protocolo.
 
 Comandos executáveis: `system.status`, `device.discover`,
 `device.presence` (Etapa 3), a primeira ação sobre aparelho da Etapa 4,
-`device.wake` e `device.power.on`, e abrir aplicativo pelo nome da
-Etapa 5, `device.app.open`, só para o alvo fechado `fire-tv-stick`. Desligar (`device.power.off`) e `firmware.update`
+`device.wake` e `device.power.on`, abrir aplicativo pelo nome da
+Etapa 5, `device.app.open`, só para o alvo fechado `fire-tv-stick`, e
+tocar/parar no Chromecast da Etapa 6, `device.media`, só para o alvo
+fechado `sala-de-estar`. Desligar (`device.power.off`) e `firmware.update`
 continuam não implementados e são recusados com erro claro, nunca
 fingidos.
 
@@ -54,9 +56,10 @@ fingidos.
   também são alinhados, simulado e fechado sem fingir presença.
 - Cada aparelho reportado aparece com o desenho SVG próprio do tipo
   (mesmos ícones do Mapa da casa) e é clicável: abre as interações
-  dele. Fire TV mostra o controle (acordar, teclas, abrir aplicativo);
-  os demais mostram tipo, estado, última confirmação, confiança e
-  controle local, com conferir presença/procurar de novo, sem inventar
+  dele. Fire TV mostra o controle (acordar, teclas, abrir aplicativo) e
+  Chromecast mostra tocar/parar; os demais mostram tipo, estado, última
+  confirmação, confiança e controle local, com conferir
+  presença/procurar de novo, sem inventar
   comando que a placa não executa. Echo continua fechado e simulados
   marcados. Enquanto o Fire TV não for reportado, o controle dele
   continua no cartão da unidade para a primeira autorização na TV.
@@ -97,17 +100,38 @@ fingidos.
   real. A resposta persistida é allowlist (alvo fechado, aplicativo,
   `app_opened`, `state_confirmed`, duplicado): endereço da casa ou
   campo extra não persistem nem aparecem.
+- Chromecast (Etapa 6): botões "Tocar" e "Parar" no painel de
+  interações do Chromecast reportado. A ação é obrigatória e tipada em
+  `params.action` (`play` ou `stop`); a mídia é opcional, só acompanha
+  `play` e é a da tabela fixa do firmware em `params.media`
+  (`demo-video`, `demo-short` ou `demo-audio`), nenhuma outra chave —
+  o firmware recusa chave fora do contrato, então mídia com `stop`
+  também é recusada aqui. Corpo da API só aceita `command`, `target`,
+  `action`, `app` e `media`; ação/mídia/alvo fora da lista e campo
+  extra (URL, endereço) são recusados com 422 e nada é publicado. O
+  gateway só envia o alvo canônico `sala-de-estar`; Echo Dot continua
+  bloqueado, sem tentativa. Sucesso só aparece como confirmado com a
+  confirmação do aparelho (`playerState` reproduzindo no `play`,
+  parada confirmada no `stop`, com `state_confirmed`); sem isso é
+  `unverified` ("sem confirmação de reprodução"/"sem confirmação de
+  parada"), e duplicado ambíguo continua exigindo conferir o estado
+  real. A resposta persistida é allowlist (alvo fechado, ação, mídia,
+  estado fechado do reprodutor, `state_confirmed`, duplicado):
+  endereço da casa ou campo extra não persistem nem aparecem.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
 ## Envelope publicado
 
-Formato do envelope do firmware (Etapas 2 a 5). Comandos sem ação levam
+Formato do envelope do firmware (Etapas 2 a 6). Comandos sem ação levam
 `params` vazio; ação no Fire TV Stick leva só a ação tipada, por exemplo
 `"command": "device.wake", "target": "fire-tv-stick",
 "params": {"action": "wake"}`; abrir aplicativo leva só o aplicativo
 tipado, `"command": "device.app.open", "target": "fire-tv-stick",
-"params": {"app": "prime-video"}`:
+"params": {"app": "prime-video"}`; tocar no Chromecast leva a ação
+obrigatória e a mídia opcional, `"command": "device.media",
+"target": "sala-de-estar",
+"params": {"action": "play", "media": "demo-video"}`:
 
 ```json
 {
@@ -155,7 +179,9 @@ classificação de tipo a partir das categorias genéricas do firmware,
 painel de interações por aparelho, histórico em cinco com expandir e
 exportação do log completo sem vazar endereço,
 acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
-aplicativo com tabela fechada e confirmação de abertura, autorização
+aplicativo com tabela fechada e confirmação de abertura, tocar/parar
+no Chromecast com ação obrigatória, mídia da tabela fechada e
+confirmação de reprodução/parada, autorização
 pendente honesta, remoção do IP, duplicado ambíguo, unidade
 desconhecida/revogada, comandos fechados, migração do banco,
 login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.

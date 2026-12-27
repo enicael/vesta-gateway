@@ -186,10 +186,11 @@ def make_handler(app: Application):
                     return
                 if method == "POST" and action == "commands":
                     body = self._read_json_body()
-                    # Corpo fechado: comando, alvo fechado, ação tipada e
-                    # aplicativo tipado. Campo extra (params, payload,
-                    # shell, endereço) é recusado, nunca repassado.
-                    if set(body) - {"command", "target", "action", "app"}:
+                    # Corpo fechado: comando, alvo fechado, ação tipada,
+                    # aplicativo tipado e mídia tipada. Campo extra
+                    # (params, payload, shell, URL, endereço) é recusado,
+                    # nunca repassado.
+                    if set(body) - {"command", "target", "action", "app", "media"}:
                         raise GatewayError(
                             422,
                             "unknown_field",
@@ -203,6 +204,7 @@ def make_handler(app: Application):
                         target,
                         body.get("action"),
                         body.get("app"),
+                        body.get("media"),
                     )
                     status = 202 if command["status"] not in {
                         "success",

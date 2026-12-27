@@ -88,7 +88,26 @@ const fireAppLabels = {
   paramount: "Paramount",
 };
 
+// Etapa 6: ações e mídias fechadas do Chromecast, as mesmas da tabela
+// do firmware. O portal só manda comando + alvo fechado + ação/mídia
+// tipadas, nunca URL ou endereço.
+const castActionLabels = {
+  play: "tocar",
+  stop: "parar",
+};
+
+const castMediaLabels = {
+  "demo-video": "vídeo de demonstração",
+  "demo-short": "vídeo curto de demonstração",
+  "demo-audio": "áudio de demonstração",
+};
+
 function commandLabel(command) {
+  if (command.command === "device.media") {
+    if (command.action === "stop") return "Chromecast · parar";
+    const media = castMediaLabels[command.media] || "demonstração";
+    return `Chromecast · tocar ${media}`;
+  }
   if (command.command === "device.app.open") {
     const app = fireAppLabels[command.app] || command.app || "aplicativo";
     return `Fire Stick · abrir ${app}`;
@@ -163,8 +182,69 @@ function fireState(command) {
   return { kind: "failed", text: `O comando ${statusLabels[command.status] || command.status}. Confira a TV e tente de novo.` };
 }
 
+// Estado honesto do último comando no Chromecast. Confirmado só com
+// success + confirmação do aparelho (reproduzindo no play, parada
+// confirmada no stop); sem isso, nada aqui presume que tocou ou parou.
+function castState(command) {
+  if (!command) {
+    return {
+      kind: "idle",
+      text: "Nenhum comando enviado ainda. Toque em Tocar: a Vesta só confirma depois que o Chromecast responder que está reproduzindo — nada aqui presume que tocou.",
+    };
+  }
+  const data = command.response_data || {};
+  if (["queued", "sent", "received", "processing"].includes(command.status)) {
+    return { kind: "waiting", text: "Comando enviado, aguardando a confirmação da Vesta…" };
+  }
+  const playingConfirmed =
+    data.state_confirmed === true || data.player_state === "PLAYING" || data.playing === true;
+  const stoppedConfirmed =
+    data.state_confirmed === true ||
+    data.stopped === true ||
+    ["IDLE", "STOPPED"].includes(data.player_state);
+  if (command.status === "success" && command.action === "play" && playingConfirmed) {
+    return { kind: "success", text: "Confirmado pela Vesta: o Chromecast está reproduzindo e o estado foi conferido." };
+  }
+  if (command.status === "success" && command.action === "stop" && stoppedConfirmed) {
+    return { kind: "success", text: "Confirmado pela Vesta: o Chromecast parou e o estado foi conferido." };
+  }
+  if (command.status === "success") {
+    return { kind: "unverified", text: "A Vesta respondeu sucesso, mas sem a confirmação completa do estado do Chromecast. Confira a TV antes de confiar." };
+  }
+  if (command.status === "unverified") {
+    return {
+      kind: "unverified",
+      text: command.action === "stop"
+        ? "Sem confirmação completa de que o Chromecast parou. Confira a TV e tente de novo se precisar."
+        : "Sem confirmação completa de que o Chromecast está reproduzindo. Confira a TV e tente de novo se precisar.",
+    };
+  }
+  if (command.status === "timeout") {
+    return { kind: "timeout", text: "Sem resposta no prazo. Confira se o Chromecast está ligado e na mesma rede da Vesta, e tente de novo." };
+  }
+  if (command.status === "duplicate" && command.needs_real_state_check) {
+    return { kind: "unverified", text: "Duplicado ambíguo: confira o estado real da TV antes de tentar de novo. Não é sucesso automático." };
+  }
+  if (command.status === "duplicate") {
+    return { kind: "unverified", text: "Comando duplicado, não reexecutado." };
+  }
+  return { kind: "failed", text: `O comando ${statusLabels[command.status] || command.status}. Confira a TV e tente de novo.` };
+}
+
 function commandStatusLabel(command) {
   const data = command.response_data || {};
+  if (
+    command.status === "unverified" &&
+    ["playback_not_confirmed", "media_not_confirmed", "player_not_confirmed"].includes(command.reason)
+  ) {
+    return "sem confirmação de reprodução";
+  }
+  if (
+    command.status === "unverified" &&
+    command.reason === "stop_not_confirmed"
+  ) {
+    return "sem confirmação de parada";
+  }
   if (
     command.status === "unverified" &&
     command.reason === "app_open_not_confirmed"
@@ -286,16 +366,32 @@ function fireControl(device, fireCommands) {
       <p class="fire-state ${escapeHtml(fire.kind)}" role="status">${escapeHtml(fire.text)}</p>`;
 }
 
+// Controle do Chromecast, no painel do aparelho reportado: tocar a
+// demonstração e parar, com o estado honesto do último comando.
+function castControl(device, castCommands) {
+  const castBusy = castCommands.some((command) =>
+    ["queued", "sent", "received", "processing"].includes(command.status));
+  const cast = castState(castCommands[0]);
+  const castDisabled = device.binding_status !== "active" || castBusy ? "disabled" : "";
+  return `
+      <p class="muted">A Vesta manda o Chromecast tocar o vídeo de demonstração e parar, e só confirma com o aparelho respondendo o estado. Nada de endereço ou mídia livre sai daqui.</p>
+      <div class="actions cast-actions">
+        <button class="primary" data-action="cast-play" data-media="demo-video" data-device="${escapeHtml(device.device_id)}" ${castDisabled}>${castBusy ? "Aguardando confirmação…" : "Tocar"}</button>
+        <button data-action="cast-stop" data-device="${escapeHtml(device.device_id)}" ${castDisabled}>Parar</button>
+      </div>
+      <p class="cast-state ${escapeHtml(cast.kind)}" role="status">${escapeHtml(cast.text)}</p>`;
+}
+
 // Interações possíveis de um aparelho reportado. Controlável mostra o
 // controle; o resto mostra a informação honesta dele e o que dá para
 // fazer, sem inventar comando que a placa não executa.
-function reportedPanel(device, item, fireCommands, searching) {
+function reportedPanel(device, item, fireCommands, searching, castCommands) {
   const kind = reportedKind(item);
   const controlLabel = item.simulated
     ? "simulado — nenhum comando real sai daqui"
     : item.type === "echo" || item.local_control === "closed"
       ? "fechado para comando local"
-      : item.type === "firetv"
+      : item.type === "firetv" || item.type === "chromecast"
         ? "disponível pelo controle abaixo"
         : "ainda sem comando nesta etapa";
   const details = `
@@ -308,6 +404,9 @@ function reportedPanel(device, item, fireCommands, searching) {
     </div>`;
   if (item.type === "firetv" && !item.simulated) {
     return `<div class="reported-panel">${details}${fireControl(device, fireCommands)}</div>`;
+  }
+  if (item.type === "chromecast" && !item.simulated) {
+    return `<div class="reported-panel">${details}${castControl(device, castCommands || [])}</div>`;
   }
   let note;
   if (item.simulated) {
@@ -331,7 +430,7 @@ function reportedPanel(device, item, fireCommands, searching) {
     </div>`;
 }
 
-function reportedList(device, fireCommands, searching) {
+function reportedList(device, fireCommands, searching, castCommands) {
   const reported = Array.isArray(device.reported_devices) ? device.reported_devices : [];
   if (!reported.length) {
     return `<p class="muted">Nenhum aparelho reportado ainda. Toque em Procurar aparelhos e a Vesta procura na rede da casa — só entra aqui o que ela encontrar e confirmar.</p>`;
@@ -359,7 +458,7 @@ function reportedList(device, fireCommands, searching) {
           <span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>
           <span class="reported-chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
         </button>
-        ${open ? reportedPanel(device, item, fireCommands, searching) : ""}
+        ${open ? reportedPanel(device, item, fireCommands, searching, castCommands) : ""}
       </li>`;
   }).join("");
   return `${partial}<ul class="device-types reported">${items}</ul>${when}`;
@@ -379,6 +478,8 @@ function deviceCard(device) {
     ["queued", "sent", "received", "processing"].includes(command.status));
   const fireCommands = commands.filter((command) =>
     ["device.wake", "device.power.on", "device.app.open"].includes(command.command));
+  const castCommands = commands.filter((command) =>
+    command.command === "device.media");
   const reportedItems = Array.isArray(device.reported_devices) ? device.reported_devices : [];
   const fireReported = reportedItems.some((item) => item.type === "firetv" && !item.simulated);
   const historyExpanded = state.historyExpanded.has(device.device_id);
@@ -423,7 +524,7 @@ function deviceCard(device) {
       <p class="muted">Ele ainda não foi reportado pela Vesta nesta lista. O controle fica aqui para a primeira autorização na TV; depois que ele for descoberto, o controle mora no aparelho, na lista abaixo.</p>
       ${fireControl(device, fireCommands)}
     </div>`}
-    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device, fireCommands, searching)}</div>
+    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device, fireCommands, searching, castCommands)}</div>
     <div class="history">
       <div class="history-head">
         <h4>Histórico de comandos</h4>
@@ -750,6 +851,23 @@ $("#devices").addEventListener("click", async (event) => {
           target: "fire-tv-stick",
           app: button.dataset.app,
         },
+      });
+    }
+    if (button.dataset.action === "cast-play") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: {
+          command: "device.media",
+          target: "sala-de-estar",
+          action: "play",
+          media: button.dataset.media,
+        },
+      });
+    }
+    if (button.dataset.action === "cast-stop") {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: { command: "device.media", target: "sala-de-estar", action: "stop" },
       });
     }
     if (button.dataset.action === "fire-key") {

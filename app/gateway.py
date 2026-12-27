@@ -23,6 +23,7 @@ ALLOWED_COMMANDS = {
     "device.wake",
     "device.power.on",
     "device.app.open",
+    "device.media",
     "device.power.off",
     "firmware.update",
 }
@@ -33,6 +34,7 @@ IMPLEMENTED_COMMANDS = {
     "device.wake",
     "device.power.on",
     "device.app.open",
+    "device.media",
 }
 # Alvos fechados por comando: nenhum parâmetro de fora vira endereço, porta
 # ou payload livre. Os alvos de descoberta/presença são os que o firmware
@@ -45,6 +47,10 @@ COMMAND_TARGETS = {
     "device.wake": {"fire-tv-stick"},
     "device.power.on": {"fire-tv-stick"},
     "device.app.open": {"fire-tv-stick"},
+    # Etapa 6: o Chromecast da sala, resolvido dentro da casa. O gateway
+    # só envia este valor canônico; nome amigável, endereço ou porta de
+    # fora nunca viram alvo.
+    "device.media": {"sala-de-estar"},
 }
 DEFAULT_TARGETS = {
     "system.status": "self",
@@ -53,6 +59,7 @@ DEFAULT_TARGETS = {
     "device.wake": "fire-tv-stick",
     "device.power.on": "fire-tv-stick",
     "device.app.open": "fire-tv-stick",
+    "device.media": "sala-de-estar",
 }
 # Ações fechadas da Etapa 4, passadas de forma tipada em params.action.
 # É a mesma tabela fixa do firmware: acordar e navegar. Nada de shell,
@@ -70,14 +77,31 @@ FIRE_TV_ACTIONS = {
     "home",
 }
 ACTION_ALIASES = {"ok": "select", "confirm": "select"}
+# Ações fechadas da Etapa 6 (0.6.0-stage6), passadas de forma tipada em
+# params.action: tocar e parar no Chromecast. A ação é obrigatória —
+# sem padrão escondido, o comando não sai. Nada de URL, endereço ou
+# mídia livre: a mídia é a da tabela fixa abaixo, só com play.
+MEDIA_ACTIONS = {
+    "play",
+    "stop",
+}
+MEDIA_ITEMS = {
+    "demo-video",
+    "demo-short",
+    "demo-audio",
+}
+MEDIA_COMMANDS = {"device.media"}
 COMMAND_ACTIONS = {
     "device.wake": FIRE_TV_ACTIONS,
     "device.power.on": {"wake"},
+    "device.media": MEDIA_ACTIONS,
 }
 DEFAULT_ACTIONS = {
     "device.wake": "wake",
     "device.power.on": "wake",
 }
+# Comandos em que params.action é obrigatória no firmware.
+REQUIRED_ACTION_COMMANDS = {"device.media"}
 # Aplicativos fechados da Etapa 5 (0.5.0-stage5), passados de forma
 # tipada em params.app. É a mesma tabela fixa do firmware: o gateway só
 # envia o valor canônico, nunca nome livre, pacote ou apelido. Echo Dot
@@ -102,6 +126,15 @@ KNOWN_DEVICE_ACTION_REASONS = {
     "state_not_confirmed",
     "wake_not_confirmed",
     "app_open_not_confirmed",
+    "playback_not_confirmed",
+    "media_not_confirmed",
+    "stop_not_confirmed",
+    "player_not_confirmed",
+    "cast_connect_failed",
+    "cast_connection_failed",
+    "cast_timeout",
+    "cast_not_found",
+    "cast_unreachable",
     "duplicate_after_ambiguous_interruption",
     "device_offline",
     "broker_unavailable",
@@ -109,7 +142,7 @@ KNOWN_DEVICE_ACTION_REASONS = {
     "publish_ack_not_confirmed",
     "reason_redacted",
 }
-# Presença é reconfirmação rápida; descoberta e ação no Fire TV têm teto
+# Presença é reconfirmação rápida; descoberta e ação em aparelho têm teto
 # próprio no firmware, sempre menor que o timeout do envelope.
 COMMAND_TIMEOUTS_MS = {
     "device.discover": 10_000,
@@ -117,6 +150,7 @@ COMMAND_TIMEOUTS_MS = {
     "device.wake": 15_000,
     "device.power.on": 15_000,
     "device.app.open": 15_000,
+    "device.media": 15_000,
 }
 # Validade curta, sempre abaixo do teto de 300 s que o firmware rejeita.
 MAX_COMMAND_TTL_SECONDS = 120
@@ -474,7 +508,8 @@ def normalize_action(command: str, action: Any) -> str | None:
     """Ação tipada e fechada do comando, ou None se o comando não tem ação.
 
     Levanta GatewayError para ação fora da tabela, ação em comando que não
-    aceita ação, ou tipo errado. Apelidos ok/confirm viram select.
+    aceita ação, ausência onde a ação é obrigatória, ou tipo errado.
+    Apelidos ok/confirm viram select.
     """
     allowed = COMMAND_ACTIONS.get(command)
     if allowed is None:
@@ -484,6 +519,10 @@ def normalize_action(command: str, action: Any) -> str | None:
             )
         return None
     if action is None:
+        if command in REQUIRED_ACTION_COMMANDS:
+            raise GatewayError(
+                422, "unknown_action", "este comando exige acao da lista fechada"
+            )
         return DEFAULT_ACTIONS[command]
     if not isinstance(action, str):
         raise GatewayError(422, "unknown_action", "acao fora da lista fechada")
@@ -511,6 +550,32 @@ def normalize_app(command: str, app: Any) -> str | None:
     return app
 
 
+def normalize_media(command: str, action: str | None, media: Any) -> str | None:
+    """Mídia tipada e fechada do device.media, ou None nos demais casos.
+
+    A mídia é opcional e só acompanha play; com stop ela é recusada,
+    porque o firmware rejeita qualquer chave além das do contrato.
+    Levanta GatewayError para mídia fora da tabela, mídia em comando que
+    não toca mídia, ou tipo errado. Só o valor canônico passa; URL,
+    endereço ou nome livre nunca saem do gateway.
+    """
+    if command not in MEDIA_COMMANDS:
+        if media is not None:
+            raise GatewayError(
+                422, "unknown_media", "este comando nao aceita midia"
+            )
+        return None
+    if media is None:
+        return None
+    if action != "play":
+        raise GatewayError(
+            422, "unknown_media", "midia so acompanha a acao play"
+        )
+    if not isinstance(media, str) or media not in MEDIA_ITEMS:
+        raise GatewayError(422, "unknown_media", "midia fora da lista fechada")
+    return media
+
+
 def clean_device_action_reason(reason: Any) -> str | None:
     if reason is None:
         return None
@@ -519,29 +584,55 @@ def clean_device_action_reason(reason: Any) -> str | None:
     return "reason_redacted"
 
 
+# Estados fechados do reprodutor que a placa pode confirmar no
+# Chromecast. Fora desta lista, o estado reportado não persiste: texto
+# livre do aparelho/rede não vira registro no servidor.
+PLAYER_STATES = {
+    "PLAYING",
+    "PAUSED",
+    "BUFFERING",
+    "IDLE",
+    "STOPPED",
+    "UNKNOWN",
+}
+
+
 def clean_device_action_data(
     action: str | None,
     raw_data: Any,
     reason: str | None,
     app: str | None = None,
+    media: str | None = None,
+    target: str = "fire-tv-stick",
 ) -> dict:
-    """Allowlist estrita da resposta de ação no Fire TV Stick.
+    """Allowlist estrita da resposta de ação em aparelho.
 
-    Só alvo fechado, ação/aplicativo tipados, confirmação de estado e de
-    abertura e os marcadores de autorização pendente/duplicado. IP, MAC,
-    SSID, hostname, endereço ADB ou qualquer campo extra morrem aqui,
-    antes de persistir ou expor.
+    Só alvo fechado, ação/aplicativo/mídia tipados, confirmação de estado,
+    de abertura e de reprodução/parada e os marcadores de autorização
+    pendente/duplicado. IP, MAC, SSID, hostname, endereço do aparelho ou
+    qualquer campo extra morrem aqui, antes de persistir ou expor.
     """
-    data: dict[str, Any] = {"target": "fire-tv-stick"}
-    if action in FIRE_TV_ACTIONS:
+    data: dict[str, Any] = {"target": target}
+    if action in FIRE_TV_ACTIONS or action in MEDIA_ACTIONS:
         data["action"] = action
     if app in FIRE_TV_APPS:
         data["app"] = app
+    if media in MEDIA_ITEMS:
+        data["media"] = media
     if isinstance(raw_data, dict):
         if isinstance(raw_data.get("state_confirmed"), bool):
             data["state_confirmed"] = raw_data["state_confirmed"]
         if isinstance(raw_data.get("app_opened"), bool):
             data["app_opened"] = raw_data["app_opened"]
+        # Confirmação de reprodução/parada do Chromecast: só o estado
+        # fechado do reprodutor e os booleanos tipados persistem.
+        player_state = raw_data.get("playerState", raw_data.get("player_state"))
+        if isinstance(player_state, str) and player_state in PLAYER_STATES:
+            data["player_state"] = player_state
+        if isinstance(raw_data.get("playing"), bool):
+            data["playing"] = raw_data["playing"]
+        if isinstance(raw_data.get("stopped"), bool):
+            data["stopped"] = raw_data["stopped"]
         if (
             raw_data.get("authorization_required") is True
             or reason == "adb_authorization_required"
@@ -567,15 +658,21 @@ def build_envelope(
     target: str | None = None,
     action: str | None = None,
     app: str | None = None,
+    media: str | None = None,
 ) -> dict[str, Any]:
-    """Envelope exato aceito pelo firmware (Etapas 2, 3, 4 e 5)."""
+    """Envelope exato aceito pelo firmware (Etapas 2, 3, 4, 5 e 6)."""
     issued = now_epoch() if now is None else now
     normalized_action = normalize_action(command, action)
     normalized_app = normalize_app(command, app)
+    normalized_media = normalize_media(command, normalized_action, media)
     if normalized_app:
         params: dict[str, Any] = {"app": normalized_app}
     elif normalized_action:
+        # device.media: ação obrigatória e mídia opcional só com play,
+        # nenhuma outra chave — o firmware recusa chave fora do contrato.
         params = {"action": normalized_action}
+        if normalized_media:
+            params["media"] = normalized_media
     else:
         params = {}
     return {
@@ -758,6 +855,7 @@ class GatewayService:
         target: str | None = None,
         action: str | None = None,
         app: str | None = None,
+        media: str | None = None,
     ) -> dict:
         if command not in ALLOWED_COMMANDS:
             raise GatewayError(422, "unknown_command", "comando fora da lista fechada")
@@ -775,6 +873,7 @@ class GatewayService:
             )
         normalized_action = normalize_action(command, action)
         normalized_app = normalize_app(command, app)
+        normalized_media = normalize_media(command, normalized_action, media)
 
         device = self._device_row(owner_id, device_id)
         if device["binding_status"] != "active":
@@ -794,6 +893,7 @@ class GatewayService:
             target=target,
             action=normalized_action,
             app=normalized_app,
+            media=normalized_media,
         )
         command_id = envelope["command_id"]
 
@@ -811,9 +911,9 @@ class GatewayService:
                 """
                 INSERT INTO commands(
                     command_id, owner_id, device_pk, device_id, command, target,
-                    action, app, status, reason, envelope_json, timeout_ms,
+                    action, app, media, status, reason, envelope_json, timeout_ms,
                     expires_at, created_at, updated_at, final_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     command_id,
@@ -824,6 +924,7 @@ class GatewayService:
                     envelope["target"],
                     normalized_action,
                     normalized_app,
+                    normalized_media,
                     initial_status,
                     initial_reason,
                     json.dumps(envelope, separators=(",", ":")),
@@ -910,11 +1011,14 @@ class GatewayService:
 
     def _command_to_dict(self, row) -> dict:
         action = row["action"] if "action" in row.keys() else None
-        if action not in FIRE_TV_ACTIONS:
+        if action not in FIRE_TV_ACTIONS and action not in MEDIA_ACTIONS:
             action = None
         app = row["app"] if "app" in row.keys() else None
         if app not in FIRE_TV_APPS:
             app = None
+        media = row["media"] if "media" in row.keys() else None
+        if media not in MEDIA_ITEMS:
+            media = None
         reason = row["reason"]
         if row["command"] in DEVICE_ACTION_COMMANDS:
             reason = clean_device_action_reason(reason)
@@ -930,7 +1034,7 @@ class GatewayService:
             # não expõe endereço da casa pela API.
             if row["command"] in DEVICE_ACTION_COMMANDS:
                 response_data = clean_device_action_data(
-                    action, raw_response, reason, app
+                    action, raw_response, reason, app, media, row["target"]
                 )
             elif row["command"] in {"device.discover", "device.presence"}:
                 reported = clean_reported_devices(raw_response)
@@ -957,6 +1061,7 @@ class GatewayService:
             "target": row["target"],
             "action": action,
             "app": app,
+            "media": media,
             "status": row["status"],
             "reason": reason,
             "ambiguous": ambiguous,
@@ -1059,17 +1164,26 @@ class GatewayService:
             if data["original_status"] in RESPONSE_STATES:
                 original_status = data["original_status"]
 
-        # Ação no Fire TV Stick: a resposta persistida é só a allowlist
-        # (alvo fechado, ação tipada, state_confirmed, autorização
-        # pendente, duplicado). Endereço da casa não entra em comando,
-        # evento nem API, mesmo se o firmware um dia mandar.
+        # Ação em aparelho: a resposta persistida é só a allowlist
+        # (alvo fechado, ação/aplicativo/mídia tipados, state_confirmed,
+        # confirmação de reprodução/parada, autorização pendente,
+        # duplicado). Endereço da casa não entra em comando, evento nem
+        # API, mesmo se o firmware um dia mandar.
         if command["command"] in DEVICE_ACTION_COMMANDS:
             command_action = (
                 command["action"] if "action" in command.keys() else None
             )
             command_app = command["app"] if "app" in command.keys() else None
+            command_media = (
+                command["media"] if "media" in command.keys() else None
+            )
             data = clean_device_action_data(
-                command_action, raw_data, reason, command_app
+                command_action,
+                raw_data,
+                reason,
+                command_app,
+                command_media,
+                command["target"],
             )
             ambiguous = data.get("ambiguous") is True
             original_status = data.get("original_status")
