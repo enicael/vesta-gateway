@@ -265,3 +265,48 @@ footer { color: #7f96aa; text-align: center; font-size: 13px; padding: 10px; }
 
 /* --- Etapa 5: abrir aplicativo no Fire TV Stick --- */
 .fire-apps { margin-top: 12px; }
+
+/* --- Redesenho 27/12: aparelho clicável, ícone próprio, histórico curto --- */
+.device-types.reported li.reported-item {
+  display: block; padding: 0; overflow: hidden;
+}
+.reported-head {
+  width: 100%; display: flex; align-items: center; gap: 14px;
+  text-align: left; border: 0; border-radius: 0; padding: 12px 14px;
+  background: transparent; font-weight: 400;
+}
+.reported-head:hover { background: rgba(56,189,248,.07); }
+.reported-icon {
+  flex: 0 0 auto; width: 54px; height: 54px; display: grid; place-items: center;
+  border-radius: 50%; color: #a9bfd1;
+  border: 1.6px solid #3d6d87;
+  background: radial-gradient(circle at 50% 38%, #173c52, #0a1f2f 75%);
+}
+.reported-item.confirmed .reported-icon { color: #a7f3d0; border-color: var(--green); box-shadow: 0 0 12px rgba(52,211,153,.45); }
+.reported-item.probable .reported-icon { color: #bae6fd; border-color: var(--blue); border-style: dashed; }
+.reported-item.simulated .reported-icon { color: #d6c08a; border-color: rgba(251,191,36,.65); border-style: dashed; }
+.reported-item.closed .reported-icon { color: #c9a3ad; border-color: rgba(251,113,133,.55); border-style: dotted; }
+.reported-name { flex: 1 1 auto; min-width: 0; }
+.reported-name strong { display: block; font-size: 17px; overflow-wrap: anywhere; }
+.reported-name small { display: block; color: var(--muted); margin-top: 3px; }
+.reported-chevron { flex: 0 0 auto; color: var(--muted); font-size: 18px; }
+.reported-panel {
+  border-top: 1px solid rgba(139,196,235,.16);
+  padding: 14px; background: rgba(3,12,20,.35);
+}
+.reported-panel .muted { line-height: 1.6; }
+.reported-metrics { margin: 0 0 14px; }
+.catalog-type { display: inline-flex; align-items: center; gap: 10px; }
+.catalog-type .device-icon { width: 30px; height: 30px; color: #a9bfd1; }
+.history-head {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 12px; flex-wrap: wrap;
+}
+.history-head h4 { margin: 0; }
+.history-actions button { padding: 8px 14px; font-size: 14px; }
+@media (max-width: 640px) {
+  .reported-head { gap: 10px; padding: 10px 12px; }
+  .reported-icon { width: 46px; height: 46px; }
+  .reported-icon .device-icon { width: 34px; height: 34px; }
+  .reported-head .tag { white-space: normal; text-align: center; }
+}

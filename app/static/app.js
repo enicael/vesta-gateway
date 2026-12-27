@@ -1,4 +1,19 @@
-const state = { csrf: "", username: "", devices: [], commands: new Map(), timer: null };
+const state = {
+  csrf: "",
+  username: "",
+  devices: [],
+  commands: new Map(),
+  timer: null,
+  // A tela se redesenha a cada poucos segundos; painel de aparelho aberto
+  // e histórico expandido precisam sobreviver ao redesenho.
+  openReported: new Set(),
+  historyExpanded: new Set(),
+};
+
+// Histórico: só os últimos cinco na tela; expandir mostra o restante
+// carregado e exportar baixa o log completo.
+const HISTORY_VISIBLE = 5;
+const HISTORY_FETCH_LIMIT = 100;
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -195,6 +210,41 @@ const reportedKindLabels = {
   absent: "não confirmado agora",
 };
 
+// Desenho próprio de cada tipo, reaproveitando os ícones do Mapa da casa
+// (mesmos traços do diagrama, em viewBox 48x48). Aparelho descoberto
+// aparece com o desenho dele ao lado do nome.
+const deviceIconPaths = {
+  xbox: `<path d="M14 18h20a10 10 0 0 1 9.6 13.2l-1.7 5.1a5 5 0 0 1-8.3 2.2L29 34H19l-4.6 4.5a5 5 0 0 1-8.3-2.2L4.4 31.2A10 10 0 0 1 14 18z"/><path d="M15 24v8M11 28h8"/><circle cx="33" cy="25" r="1.6" fill="currentColor"/><circle cx="38" cy="30" r="1.6" fill="currentColor"/>`,
+  playstation: `<rect x="17" y="4" width="14" height="40" rx="7"/><path d="M24 4v40" stroke-opacity=".55"/><circle cx="24" cy="14" r="2.4"/>`,
+  chromecast: `<rect x="4" y="7" width="40" height="27" rx="3"/><path d="M18 42h12"/><path d="M10 29a8 8 0 0 1 8-8M10 22a15 15 0 0 1 15-15" stroke="#22d3ee"/><circle cx="11" cy="28" r="1.8" fill="#22d3ee" stroke="none"/>`,
+  firetv: `<rect x="4" y="7" width="40" height="27" rx="3"/><path d="M18 42h12"/><path d="M20 15l11 5.5-11 5.5z" fill="#fbbf24" stroke="none"/>`,
+  camera: `<path d="M6 30a18 14 0 0 1 36 0z"/><path d="M3 30h42"/><circle cx="24" cy="24" r="6"/><circle cx="24" cy="24" r="2.2" fill="#22d3ee" stroke="none"/><path d="M24 36v6M16 45h16"/>`,
+  ac: `<rect x="4" y="8" width="40" height="16" rx="4"/><path d="M8 18h32"/><path d="M13 30c0 4-3 4-3 8M24 30c0 4-3 4-3 8M35 30c0 4-3 4-3 8" stroke="#38bdf8"/>`,
+  outlet: `<rect x="10" y="6" width="28" height="36" rx="6"/><circle cx="19" cy="20" r="2"/><circle cx="29" cy="20" r="2"/><path d="M24 30v5"/>`,
+  echo: `<path d="M13 12a11 5 0 0 1 22 0v22a11 5 0 0 1-22 0z"/><ellipse cx="24" cy="12" rx="11" ry="5"/><path d="M15 20a9 4 0 0 0 18 0" stroke="#fb7185"/>`,
+  unknown: `<rect x="8" y="10" width="32" height="28" rx="6"/><path d="M18 42h12"/><circle cx="24" cy="24" r="5"/><path d="M24 19v-3"/>`,
+};
+
+function deviceIcon(type) {
+  const paths = deviceIconPaths[type] || deviceIconPaths.unknown;
+  return `<svg class="device-icon" viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
+
+const reportedStateLabels = {
+  present: "presente na rede da casa",
+  absent: "não confirmado agora",
+  closed: "fechado para comando local",
+  simulated: "simulado no protótipo",
+  unknown: "estado ainda desconhecido",
+};
+
+const reportedConfidenceLabels = {
+  confirmed: "confirmada pela Vesta",
+  probable: "provável, ainda não confirmada",
+  simulated: "simulada, não é aparelho real",
+  unknown: "sem confirmação reportada",
+};
+
 function formatAgo(seconds) {
   if (typeof seconds !== "number") return "confirmação sem tempo reportado";
   if (seconds < 5) return "confirmado agora há pouco";
@@ -203,7 +253,85 @@ function formatAgo(seconds) {
   return `confirmado há ${Math.floor(seconds / 3600)} h`;
 }
 
-function reportedList(device) {
+function reportedKey(device, item) {
+  return `${device.device_id}|${item.type}|${String(item.name || "").toLowerCase()}|${item.simulated ? "sim" : "real"}`;
+}
+
+// Controle do Fire TV Stick, reaproveitado no painel do aparelho
+// reportado e, enquanto ele não for reportado, no cartão da unidade
+// (primeira autorização na TV não pode depender da descoberta).
+function fireControl(device, fireCommands) {
+  const fireBusy = fireCommands.some((command) =>
+    ["queued", "sent", "received", "processing"].includes(command.status));
+  const fire = fireState(fireCommands[0]);
+  const fireDisabled = device.binding_status !== "active" || fireBusy ? "disabled" : "";
+  return `
+      <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
+      <div class="actions">
+        <button class="primary" data-action="fire-wake" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>${fireBusy ? "Aguardando confirmação…" : "Acordar Fire Stick"}</button>
+      </div>
+      <div class="actions fire-apps">
+        <button data-action="fire-app" data-app="prime-video" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Prime Video</button>
+        <button data-action="fire-app" data-app="paramount" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Paramount</button>
+      </div>
+      <div class="remote" role="group" aria-label="Teclas de navegação do Fire Stick">
+        <button class="key-up" data-action="fire-key" data-key="up" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Cima">↑</button>
+        <button class="key-left" data-action="fire-key" data-key="left" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Esquerda">←</button>
+        <button class="key-select" data-action="fire-key" data-key="select" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Confirmar</button>
+        <button class="key-right" data-action="fire-key" data-key="right" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Direita">→</button>
+        <button class="key-down" data-action="fire-key" data-key="down" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Baixo">↓</button>
+        <button class="key-back" data-action="fire-key" data-key="back" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Voltar</button>
+        <button class="key-home" data-action="fire-key" data-key="home" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Home</button>
+      </div>
+      <p class="fire-state ${escapeHtml(fire.kind)}" role="status">${escapeHtml(fire.text)}</p>`;
+}
+
+// Interações possíveis de um aparelho reportado. Controlável mostra o
+// controle; o resto mostra a informação honesta dele e o que dá para
+// fazer, sem inventar comando que a placa não executa.
+function reportedPanel(device, item, fireCommands, searching) {
+  const kind = reportedKind(item);
+  const controlLabel = item.simulated
+    ? "simulado — nenhum comando real sai daqui"
+    : item.type === "echo" || item.local_control === "closed"
+      ? "fechado para comando local"
+      : item.type === "firetv"
+        ? "disponível pelo controle abaixo"
+        : "ainda sem comando nesta etapa";
+  const details = `
+    <div class="metrics reported-metrics">
+      <div class="metric"><span>Tipo</span><strong>${escapeHtml(typeLabels[item.type] || "Aparelho desconhecido")}</strong></div>
+      <div class="metric"><span>Estado</span><strong>${escapeHtml(reportedKindLabels[kind])}</strong></div>
+      <div class="metric"><span>Última confirmação</span><strong>${escapeHtml(formatAgo(item.last_confirmed_ago_s))}</strong></div>
+      <div class="metric"><span>Confiança</span><strong>${escapeHtml(reportedConfidenceLabels[item.confidence] || reportedConfidenceLabels.unknown)}</strong></div>
+      <div class="metric"><span>Controle local</span><strong>${escapeHtml(controlLabel)}</strong></div>
+    </div>`;
+  if (item.type === "firetv" && !item.simulated) {
+    return `<div class="reported-panel">${details}${fireControl(device, fireCommands)}</div>`;
+  }
+  let note;
+  if (item.simulated) {
+    note = "Aparelho simulado no protótipo, marcado como simulado ponta a ponta: ele não existe na sua casa e nenhum comando real é enviado para ele.";
+  } else if (item.type === "echo" || item.local_control === "closed") {
+    note = "O Echo Dot é fechado para comando local: a Vesta não tenta comandá-lo nem imita o aplicativo da Amazon. Ele aparece aqui só como presença conhecida da casa.";
+  } else if (item.type === "unknown") {
+    note = "A Vesta encontrou este aparelho, mas ainda não identificou o tipo dele. Nada é chutado aqui: confira a presença ou procure de novo para ela tentar reconhecer.";
+  } else {
+    note = `A Vesta enxerga este ${escapeHtml(typeLabels[item.type] || "aparelho")} na rede da casa, mas ainda não executa comando nele nesta etapa. O que dá para fazer agora é conferir a presença dele.`;
+  }
+  const disabled = device.binding_status !== "active" || searching ? "disabled" : "";
+  return `
+    <div class="reported-panel">
+      ${details}
+      <p class="muted">${note}</p>
+      <div class="actions">
+        <button data-action="presence" data-device="${escapeHtml(device.device_id)}" ${disabled}>Conferir presença</button>
+        <button data-action="discover" data-device="${escapeHtml(device.device_id)}" ${disabled}>${searching ? "Procurando aparelhos…" : "Procurar aparelhos"}</button>
+      </div>
+    </div>`;
+}
+
+function reportedList(device, fireCommands, searching) {
   const reported = Array.isArray(device.reported_devices) ? device.reported_devices : [];
   if (!reported.length) {
     return `<p class="muted">Nenhum aparelho reportado ainda. Toque em Procurar aparelhos e a Vesta procura na rede da casa — só entra aqui o que ela encontrar e confirmar.</p>`;
@@ -212,17 +340,26 @@ function reportedList(device) {
     ? `<p class="warning">Última procura sem confirmação completa: a lista pode estar parcial. Confira de novo antes de confiar.</p>`
     : "";
   const when = device.reported_devices_at
-    ? `<p class="muted">Último relato da Vesta: ${escapeHtml(formatTime(device.reported_devices_at))}. Endereço de rede da casa nunca sai da Vesta — aqui só nome e tipo.</p>`
+    ? `<p class="muted">Último relato da Vesta: ${escapeHtml(formatTime(device.reported_devices_at))}. Endereço de rede da casa nunca sai da Vesta — aqui só nome e tipo. Toque num aparelho para ver as interações dele.</p>`
     : "";
   const items = reported.map((item) => {
     const kind = reportedKind(item);
+    const key = reportedKey(device, item);
+    const open = state.openReported.has(key);
     return `
-      <li>
-        <div>
-          <strong>${escapeHtml(item.name || typeLabels[item.type] || "Aparelho")}</strong>
-          <small>${escapeHtml(typeLabels[item.type] || item.type || "")} · ${escapeHtml(formatAgo(item.last_confirmed_ago_s))}</small>
-        </div>
-        <span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>
+      <li class="reported-item ${kind}${open ? " open" : ""}">
+        <button type="button" class="reported-head" data-action="reported-toggle"
+          data-device="${escapeHtml(device.device_id)}" data-reported-key="${escapeHtml(key)}"
+          aria-expanded="${open ? "true" : "false"}">
+          <span class="reported-icon">${deviceIcon(item.type)}</span>
+          <span class="reported-name">
+            <strong>${escapeHtml(item.name || typeLabels[item.type] || "Aparelho")}</strong>
+            <small>${escapeHtml(typeLabels[item.type] || item.type || "")} · ${escapeHtml(formatAgo(item.last_confirmed_ago_s))}</small>
+          </span>
+          <span class="tag ${kind}">${escapeHtml(reportedKindLabels[kind])}</span>
+          <span class="reported-chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
+        </button>
+        ${open ? reportedPanel(device, item, fireCommands, searching) : ""}
       </li>`;
   }).join("");
   return `${partial}<ul class="device-types reported">${items}</ul>${when}`;
@@ -242,11 +379,11 @@ function deviceCard(device) {
     ["queued", "sent", "received", "processing"].includes(command.status));
   const fireCommands = commands.filter((command) =>
     ["device.wake", "device.power.on", "device.app.open"].includes(command.command));
-  const fireBusy = fireCommands.some((command) =>
-    ["queued", "sent", "received", "processing"].includes(command.status));
-  const fire = fireState(fireCommands[0]);
-  const fireDisabled = device.binding_status !== "active" || fireBusy ? "disabled" : "";
-  const history = commands.length ? commands.map((command) => `
+  const reportedItems = Array.isArray(device.reported_devices) ? device.reported_devices : [];
+  const fireReported = reportedItems.some((item) => item.type === "firetv" && !item.simulated);
+  const historyExpanded = state.historyExpanded.has(device.device_id);
+  const visibleCommands = historyExpanded ? commands : commands.slice(0, HISTORY_VISIBLE);
+  const history = commands.length ? visibleCommands.map((command) => `
     <div class="command">
       <div>
         <strong>${escapeHtml(commandLabel(command))}</strong>
@@ -280,29 +417,24 @@ function deviceCard(device) {
       <button data-action="presence" data-device="${escapeHtml(device.device_id)}" ${device.binding_status !== "active" || searching ? "disabled" : ""}>Conferir presença</button>
       ${device.binding_status === "active" ? `<button class="danger" data-action="revoke" data-device="${escapeHtml(device.device_id)}">Revogar vínculo</button>` : ""}
     </div>
+    ${fireReported ? "" : `
     <div class="firetv">
       <h4>Fire TV Stick</h4>
-      <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
-      <div class="actions">
-        <button class="primary" data-action="fire-wake" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>${fireBusy ? "Aguardando confirmação…" : "Acordar Fire Stick"}</button>
+      <p class="muted">Ele ainda não foi reportado pela Vesta nesta lista. O controle fica aqui para a primeira autorização na TV; depois que ele for descoberto, o controle mora no aparelho, na lista abaixo.</p>
+      ${fireControl(device, fireCommands)}
+    </div>`}
+    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device, fireCommands, searching)}</div>
+    <div class="history">
+      <div class="history-head">
+        <h4>Histórico de comandos</h4>
+        <div class="actions history-actions">
+          ${commands.length > HISTORY_VISIBLE ? `<button type="button" data-action="history-toggle" data-device="${escapeHtml(device.device_id)}" aria-expanded="${historyExpanded ? "true" : "false"}">${historyExpanded ? "Mostrar só os últimos cinco" : `Ver mais comandos (${commands.length - HISTORY_VISIBLE})`}</button>` : ""}
+          ${commands.length ? `<button type="button" data-action="history-export" data-device="${escapeHtml(device.device_id)}">Exportar log completo</button>` : ""}
+        </div>
       </div>
-      <div class="actions fire-apps">
-        <button data-action="fire-app" data-app="prime-video" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Prime Video</button>
-        <button data-action="fire-app" data-app="paramount" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Abrir Paramount</button>
-      </div>
-      <div class="remote" role="group" aria-label="Teclas de navegação do Fire Stick">
-        <button class="key-up" data-action="fire-key" data-key="up" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Cima">↑</button>
-        <button class="key-left" data-action="fire-key" data-key="left" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Esquerda">←</button>
-        <button class="key-select" data-action="fire-key" data-key="select" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Confirmar</button>
-        <button class="key-right" data-action="fire-key" data-key="right" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Direita">→</button>
-        <button class="key-down" data-action="fire-key" data-key="down" data-device="${escapeHtml(device.device_id)}" ${fireDisabled} aria-label="Baixo">↓</button>
-        <button class="key-back" data-action="fire-key" data-key="back" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Voltar</button>
-        <button class="key-home" data-action="fire-key" data-key="home" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>Home</button>
-      </div>
-      <p class="fire-state ${escapeHtml(fire.kind)}" role="status">${escapeHtml(fire.text)}</p>
+      ${commands.length && !historyExpanded && commands.length > HISTORY_VISIBLE ? `<p class="muted">Mostrando os últimos ${HISTORY_VISIBLE} de ${commands.length} comandos carregados. Expanda para ver mais ou exporte o log completo.</p>` : ""}
+      ${history}
     </div>
-    <div class="reported"><h4>Aparelhos reportados pela Vesta</h4>${reportedList(device)}</div>
-    <div class="history"><h4>Histórico de comandos</h4>${history}</div>
   </article>`;
 }
 
@@ -414,7 +546,7 @@ function updateDiagram(me) {
             : type === "echo"
               ? `<span class="tag closed">fechado</span>`
               : `<span class="tag">possível</span>`;
-        return `<li>${escapeHtml(typeLabels[type])} ${tag}</li>`;
+        return `<li><span class="catalog-type">${deviceIcon(type)}${escapeHtml(typeLabels[type])}</span> ${tag}</li>`;
       })
       .join("");
   }
@@ -465,7 +597,7 @@ async function refresh() {
   const data = await api("/api/devices");
   state.devices = data.devices;
   await Promise.all(state.devices.map(async (device) => {
-    const result = await api(`/api/devices/${encodeURIComponent(device.device_id)}/commands`);
+    const result = await api(`/api/devices/${encodeURIComponent(device.device_id)}/commands?limit=${HISTORY_FETCH_LIMIT}`);
     state.commands.set(device.device_id, result.commands);
   }));
 
@@ -537,10 +669,53 @@ $("#bind-form").addEventListener("submit", async (event) => {
   }
 });
 
+async function exportHistory(deviceId) {
+  const response = await fetch(
+    `/api/devices/${encodeURIComponent(deviceId)}/commands/export`,
+    { headers: { Accept: "application/json" } },
+  );
+  if (!response.ok) throw new Error("Não consegui exportar o log agora.");
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `vesta-historico-${deviceId}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 $("#devices").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   const deviceId = button.dataset.device;
+  // Painel do aparelho e histórico expandido são só tela: alternam o
+  // estado guardado e redesenham, sem comando nenhum para a Vesta.
+  if (button.dataset.action === "reported-toggle") {
+    const key = button.dataset.reportedKey;
+    if (state.openReported.has(key)) state.openReported.delete(key);
+    else state.openReported.add(key);
+    $("#devices").innerHTML = state.devices.map(deviceCard).join("");
+    return;
+  }
+  if (button.dataset.action === "history-toggle") {
+    if (state.historyExpanded.has(deviceId)) state.historyExpanded.delete(deviceId);
+    else state.historyExpanded.add(deviceId);
+    $("#devices").innerHTML = state.devices.map(deviceCard).join("");
+    return;
+  }
+  if (button.dataset.action === "history-export") {
+    button.disabled = true;
+    try {
+      await exportHistory(deviceId);
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   button.disabled = true;
   try {
     if (button.dataset.action === "status") {

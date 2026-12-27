@@ -5,6 +5,7 @@ import logging
 import re
 import secrets
 import time
+import unicodedata
 from typing import Any, Protocol
 
 from .config import Config
@@ -166,6 +167,18 @@ MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
 
 # Tipos fechados do mapa da casa. Alias do firmware/rede caem no tipo do
 # mapa; o que não classifica com segurança vira "unknown", nunca chute.
+#
+# Contrato real do firmware (main/vesta_discovery.c, Etapa 3): a placa NÃO
+# manda o tipo específico do aparelho. Ela manda uma categoria genérica em
+# "type" — "console" (Xbox ou PlayStation), "media_player" (Chromecast ou
+# Fire TV), "smart_speaker" (Echo Dot), "smart_plug"/"smart_switch"
+# (simulados) e "camera" — e o nome em "name". O mapa antigo do gateway
+# esperava o tipo específico ("xbox", "fire_tv"...), então quase tudo caía
+# em "unknown" e a tela mostrava "Aparelho desconhecido" mesmo com a placa
+# sabendo o que achou. Só o interruptor simulado acertava, porque
+# "smart_switch" já estava no mapa. A classificação abaixo alinha o
+# gateway ao contrato da placa sem abrir brecha: continua allowlist, e
+# nenhum campo novo (endereço, rede, hostname) entra para classificar.
 REPORTED_TYPE_ALIASES = {
     "xbox": "xbox",
     "xbox_series": "xbox",
@@ -189,14 +202,20 @@ REPORTED_TYPE_ALIASES = {
     "outlet": "outlet",
     "smart_outlet": "outlet",
     "switch": "outlet",
+    "smart_plug": "outlet",
     "smart_switch": "outlet",
     "tomada": "outlet",
     "interruptor": "outlet",
     "echo": "echo",
     "echo_dot": "echo",
+    "smart_speaker": "echo",
     "alexa": "echo",
     "unknown": "unknown",
 }
+# Categorias genéricas do firmware que cobrem dois tipos do mapa. A
+# desambiguação usa só o nome que a placa já reporta (ver
+# _classify_reported_type); nome que não desambigua continua "unknown".
+REPORTED_GENERIC_TYPES = {"console", "media_player"}
 REPORTED_TYPE_LABELS = {
     "xbox": "Xbox",
     "playstation": "PlayStation",
@@ -213,13 +232,21 @@ REPORTED_STATES = {
     "presente": "present",
     "online": "present",
     "available": "present",
+    # Valores reais do firmware (state_to_str): standby é aparelho
+    # presente em repouso; expired é presença vencida; simulado e fechado
+    # têm estado próprio, nunca fingem presença de verdade.
+    "standby": "present",
     "absent": "absent",
     "ausente": "absent",
     "offline": "absent",
+    "expired": "absent",
     "unknown": "unknown",
     "desconhecido": "unknown",
     "closed": "closed",
     "fechado": "closed",
+    "closed_for_local_command": "closed",
+    "simulated": "simulated",
+    "simulado": "simulated",
 }
 REPORTED_CONFIDENCE = {
     "confirmed": "confirmed",
@@ -230,6 +257,10 @@ REPORTED_CONFIDENCE = {
     "provável": "probable",
     "medium": "probable",
     "low": "probable",
+    # Valores reais do firmware (confidence_to_str).
+    "simulated": "simulated",
+    "simulado": "simulated",
+    "none": "unknown",
     "unknown": "unknown",
     "desconhecido": "unknown",
 }
@@ -295,11 +326,72 @@ def _clean_reported_name(raw: Any, device_type: str) -> str:
     return name[:80]
 
 
+def _fold_name(raw: Any) -> str:
+    """Nome dobrado para comparar: minúsculas, sem acento, separadores em espaço."""
+    text = unicodedata.normalize("NFKD", str(raw or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.lower().replace("-", " ").replace("_", " ").split())
+
+
+def _type_from_name(name: str) -> str | None:
+    """Tipo do mapa a partir de nome inequívoco que a placa já reporta.
+
+    Só nomes que identificam o aparelho sem chute. Nome de cômodo ou
+    apelido ("Sala de estar") não classifica nada sozinho.
+    """
+    if "fire tv" in name or "firetv" in name:
+        return "firetv"
+    if "chromecast" in name or "google cast" in name:
+        return "chromecast"
+    if "xbox" in name:
+        return "xbox"
+    if "playstation" in name or name in {"ps4", "ps5"} or " ps4" in name or " ps5" in name:
+        return "playstation"
+    if "echo" in name or "alexa" in name:
+        return "echo"
+    if "tomada" in name or "interruptor" in name:
+        return "outlet"
+    if "camera" in name:
+        return "camera"
+    if "ar condicionado" in name:
+        return "ac"
+    return None
+
+
+def _classify_reported_type(raw_type: str, raw_name: Any) -> str:
+    """Tipo do mapa da casa para um aparelho reportado pela placa.
+
+    Ordem: alias específico conhecido; categoria genérica do firmware
+    desambiguada pelo nome; lista antiga já gravada com tipo perdido
+    ("unknown") recuperada só quando o nome é inequívoco.
+
+    "media_player" com nome que não é Fire TV nem Chromecast é o
+    Chromecast com nome amigável: no firmware, só o Chromecast troca o
+    nome padrão pelo nome amigável da rede (fn= do mDNS); o Fire TV é
+    sempre reportado como "Fire TV Stick". "console" sem nome de Xbox
+    nem PlayStation continua "unknown": ali não há como saber sem chute.
+    """
+    if raw_type in REPORTED_TYPE_ALIASES and raw_type != "unknown":
+        return REPORTED_TYPE_ALIASES[raw_type]
+    name = _fold_name(raw_name)
+    if raw_type == "console":
+        named = _type_from_name(name)
+        return named if named in {"xbox", "playstation"} else "unknown"
+    if raw_type == "media_player":
+        named = _type_from_name(name)
+        if named in {"firetv", "chromecast"}:
+            return named
+        return "chromecast"
+    if raw_type in {"unknown", "", "network_device"}:
+        return _type_from_name(name) or "unknown"
+    return "unknown"
+
+
 def _clean_one_reported(item: Any) -> dict | None:
     if not isinstance(item, dict):
         return None
     raw_type = str(item.get("type") or "unknown").strip().lower().replace("-", "_").replace(" ", "_")
-    device_type = REPORTED_TYPE_ALIASES.get(raw_type, "unknown")
+    device_type = _classify_reported_type(raw_type, item.get("name"))
     state = REPORTED_STATES.get(str(item.get("state") or "unknown").strip().lower(), "unknown")
     confidence = REPORTED_CONFIDENCE.get(
         str(item.get("confidence") or "unknown").strip().lower(), "unknown"
@@ -781,6 +873,31 @@ class GatewayService:
             (owner_id, device["id"], max(1, min(limit, 100))),
         )
         return [self._command_to_dict(row) for row in rows]
+
+    def export_commands(self, owner_id: int, device_id: str) -> dict:
+        """Log completo de comandos da unidade, para baixar em arquivo.
+
+        Passa pela mesma limpeza da leitura: resposta re-limpa, motivo
+        fora da lista redigido, nenhum envelope cru. Endereço da casa não
+        sai nem na exportação.
+        """
+        device = self._device_row(owner_id, device_id)
+        rows = self.db.query_all(
+            """
+            SELECT * FROM commands
+            WHERE owner_id = ? AND device_pk = ?
+            ORDER BY created_at DESC, command_id DESC
+            """,
+            (owner_id, device["id"]),
+        )
+        commands = [self._command_to_dict(row) for row in rows]
+        return {
+            "device_id": device_id,
+            "display_name": device["display_name"],
+            "exported_at": now_epoch(),
+            "command_count": len(commands),
+            "commands": commands,
+        }
 
     def get_command(self, owner_id: int, command_id: str) -> dict:
         row = self.db.query_one(

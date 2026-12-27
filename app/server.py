@@ -11,7 +11,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .config import Config
 from .db import Database
@@ -83,7 +83,7 @@ def make_handler(app: Application):
                     )
                     return
                 if path.startswith("/api/"):
-                    self._api(method, path)
+                    self._api(method, path, parse_qs(parsed.query))
                     return
                 self._send_error_json(404, "not_found", "rota nao encontrada")
             except GatewayError as exc:
@@ -94,7 +94,8 @@ def make_handler(app: Application):
                 LOG.exception("erro interno atendendo %s %s", method, path)
                 self._send_error_json(500, "internal_error", "erro interno do gateway")
 
-        def _api(self, method: str, path: str) -> None:
+        def _api(self, method: str, path: str, query: dict | None = None) -> None:
+            query = query or {}
             if method == "POST" and path == "/api/login":
                 self._login()
                 return
@@ -136,6 +137,23 @@ def make_handler(app: Application):
                 self._send_json(201, {"device": device})
                 return
 
+            match = re.fullmatch(
+                r"/api/devices/(vesta-[0-9a-f]{6})/commands/export", path
+            )
+            if method == "GET" and match:
+                device_id = match.group(1)
+                self._send_json(
+                    200,
+                    app.service.export_commands(owner_id, device_id),
+                    extra_headers=[
+                        (
+                            "Content-Disposition",
+                            f'attachment; filename="vesta-historico-{device_id}.json"',
+                        )
+                    ],
+                )
+                return
+
             match = re.fullmatch(r"/api/devices/(vesta-[0-9a-f]{6})/(revoke|commands)", path)
             if match:
                 device_id, action = match.groups()
@@ -146,9 +164,24 @@ def make_handler(app: Application):
                     )
                     return
                 if method == "GET" and action == "commands":
+                    raw_limit = (query.get("limit") or ["30"])[0]
+                    try:
+                        limit = int(raw_limit)
+                    except (TypeError, ValueError):
+                        raise GatewayError(
+                            422, "invalid_limit", "limite do historico invalido"
+                        )
+                    if not (1 <= limit <= 100):
+                        raise GatewayError(
+                            422, "invalid_limit", "limite do historico invalido"
+                        )
                     self._send_json(
                         200,
-                        {"commands": app.service.list_commands(owner_id, device_id)},
+                        {
+                            "commands": app.service.list_commands(
+                                owner_id, device_id, limit
+                            )
+                        },
                     )
                     return
                 if method == "POST" and action == "commands":

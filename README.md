@@ -38,6 +38,34 @@ fingidos.
 - Frontend com botão "Procurar aparelhos", "Conferir presença", lista
   reportada e mapa com estados honestos: confirmado aceso, provável
   tracejado, simulado âmbar, Echo fechado rosa, nada acendendo sem report.
+- Tipo certo de cada aparelho reportado (redesenho de 27/12/2026): o
+  firmware não manda o tipo específico, manda categoria genérica em
+  `type` (`console`, `media_player`, `smart_speaker`, `smart_plug`,
+  `smart_switch`, `camera`) e o nome em `name`. O gateway classifica
+  para o tipo do mapa (Xbox, PlayStation, Chromecast, Fire TV, Câmera
+  Wi-Fi, tomada/interruptor, Echo) usando só categoria + nome já
+  reportados, sem aceitar campo novo: `media_player` com nome amigável
+  é o Chromecast (só ele troca o nome padrão na placa), `console` sem
+  nome de Xbox/PlayStation continua desconhecido, sem chute. Lista
+  antiga gravada com tipo perdido recupera o tipo na leitura quando o
+  nome é inequívoco; nome de cômodo só se resolve na próxima procura.
+  Estados e confianças reais do firmware (`standby`, `expired`,
+  `closed_for_local_command`, `simulated`, `high`/`medium`/`low`/`none`)
+  também são alinhados, simulado e fechado sem fingir presença.
+- Cada aparelho reportado aparece com o desenho SVG próprio do tipo
+  (mesmos ícones do Mapa da casa) e é clicável: abre as interações
+  dele. Fire TV mostra o controle (acordar, teclas, abrir aplicativo);
+  os demais mostram tipo, estado, última confirmação, confiança e
+  controle local, com conferir presença/procurar de novo, sem inventar
+  comando que a placa não executa. Echo continua fechado e simulados
+  marcados. Enquanto o Fire TV não for reportado, o controle dele
+  continua no cartão da unidade para a primeira autorização na TV.
+- Histórico de comandos mostrando só os últimos cinco, com "Ver mais
+  comandos" para expandir e "Exportar log completo" para baixar o log
+  inteiro em JSON (`GET /api/devices/<id>/commands/export`, autenticado).
+  A exportação passa pela mesma limpeza da leitura: nenhum endereço da
+  casa sai, nem gravado à mão no banco. A lista aceita `?limit=` de 1 a
+  100; o portal carrega até 100 e mostra cinco.
 - Fire TV Stick (Etapa 4): botão "Acordar Fire Stick" e teclas de
   navegação (direcionais, confirmar, voltar, home) no cartão da unidade.
   As ações são as da tabela fixa do firmware, passadas de forma tipada em
@@ -123,6 +151,9 @@ python3 -m unittest discover -s tests -v
 
 Os testes cobrem envelope, ida e volta simulada de `system.status`,
 descoberta/presença com resposta simulada e limpeza de endereço da casa,
+classificação de tipo a partir das categorias genéricas do firmware,
+painel de interações por aparelho, histórico em cinco com expandir e
+exportação do log completo sem vazar endereço,
 acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
 aplicativo com tabela fechada e confirmação de abertura, autorização
 pendente honesta, remoção do IP, duplicado ambíguo, unidade
