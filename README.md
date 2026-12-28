@@ -251,7 +251,8 @@ classificação de tipo a partir das categorias genéricas do firmware,
 painel de interações por aparelho, histórico em cinco com expandir e
 exportação do log completo sem vazar endereço,
 acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
-aplicativo com tabela fechada e confirmação de abertura, tocar/parar
+aplicativo com tabela fechada e o limite honesto de não confirmação
+pelo Fire OS, estados de integração Amazon/Google sem promessa, tocar/parar
 no Chromecast com ação obrigatória, mídia da tabela fechada e
 confirmação de reprodução/parada, acordar o Xbox só com alvo e ação
 fechados e os motivos honestos de Live ID não aprendido e de acordar
@@ -291,3 +292,27 @@ Nenhuma senha real fica nos arquivos. As variáveis obrigatórias são:
 - `VESTA_OWNER_PASSWORD_HASH`
 - `VESTA_SESSION_SECRET`
 - `VESTA_MQTT_PASSWORD`
+
+## Integrações Amazon e Google (frente 3)
+
+Só o provado entra como recurso; o resto é limite documentado em
+`docs/integracoes-amazon-google.md` e refletido no portal, na apresentação
+pública (`GET /v1`, campo `integrations`) e na descoberta autenticada.
+
+- **Fire TV Stick:** acordar/navegar local provado com autorização do dono
+  na tela, estado primeiro. Abrir aplicativo pode voltar `unverified`
+  (`app_open_not_confirmed`) porque o Fire OS redireciona para a tela
+  inicial — provado em 27/12/2026, nunca vendido como abertura confirmada.
+- **Echo Dot:** fechado para comando direto. Não há API oficial para
+  comandar livremente o Echo do cliente; Login with Amazon é só perfil e
+  Smart Home/ACK são a Alexa comandando produto de terceiro. Skill/rotina
+  é caminho estreito futuro que exige conta de desenvolvedor, certificação
+  e configuração do dono — não implementado, sem imitação de aplicativo e
+  sem guardar senha/cookie.
+- **Chromecast:** tocar/parar mídia fechada local provado para áudio.
+- **Google Home:** não implementado. O caminho oficial Cloud-to-cloud é o
+  Google comandando endpoints da Vesta após OAuth/fulfillment, com projeto
+  no Developer Console, perfil de empresa, Test Suite, política e
+  certificação Works with Google Home. Home APIs/Home MCP/Matter também
+  exigem conta, aprovação ou certificação CSA+Google. Primeiro passo é
+  decisão do dono de abrir projeto de desenvolvimento.

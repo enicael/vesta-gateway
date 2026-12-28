@@ -410,7 +410,7 @@
         <article class="card next-step">
           <p class="eyebrow">DESCOBERTA</p>
           <h2>Aparelhos da casa</h2>
-          <p>No cartão da sua Vesta, toque em <strong>Procurar aparelhos</strong>: ela procura na rede da casa e reporta só nome e tipo. Esta tela não inventa aparelhos — só acende no mapa o que estiver presente e confirmado; provável fica tracejado. Tomada e interruptor, por enquanto, só simulados; o Echo Dot é fechado para comando local. O <strong>Fire TV Stick</strong> já pode ser invocado pelo cartão da Vesta: <strong>Acordar Fire Stick</strong> acorda a TV, as teclas navegam por ele e <strong>Abrir Prime Video</strong> / <strong>Abrir Paramount</strong> abrem o aplicativo direto, sempre com confirmação do aparelho — na primeira vez, a TV pede autorização na tela.</p>
+          <p>No cartão da sua Vesta, toque em <strong>Procurar aparelhos</strong>: ela procura na rede da casa e reporta só nome e tipo. Esta tela não inventa aparelhos — só acende no mapa o que estiver presente e confirmado; provável fica tracejado. Tomada e interruptor, por enquanto, só simulados; o Echo Dot é fechado para comando local. O <strong>Fire TV Stick</strong> já pode ser invocado pelo cartão da Vesta: <strong>Acordar Fire Stick</strong> acorda a TV, as teclas navegam por ele e <strong>Abrir Prime Video</strong> / <strong>Abrir Paramount</strong> tentam abrir o aplicativo, mas o Fire OS pode voltar para a tela inicial: sem confirmação do aparelho, o resultado é “sem confirmação de abertura”, nunca sucesso inventado — na primeira vez, a TV pede autorização na tela.</p>
           <ul class="device-types" id="device-types">
             <li>Xbox <span class="tag">possível</span></li>
             <li>PlayStation <span class="tag">possível</span></li>
@@ -420,6 +420,13 @@
             <li>Ar-condicionado Wi-Fi <span class="tag">possível</span></li>
             <li>Tomada / interruptor <span class="tag simulated">simulado</span></li>
             <li>Echo Dot <span class="tag closed">fechado</span></li>
+          </ul>
+          <h3>Amazon e Google Home — o que é real</h3>
+          <ul>
+            <li><strong>Fire TV Stick:</strong> acordar e navegar provados localmente, com autorização sua na tela. Abrir aplicativo pode ficar sem confirmação pelo Fire OS.</li>
+            <li><strong>Echo Dot:</strong> fechado para comando direto — a Amazon não libera API oficial para comandar o Echo do cliente, e a Vesta não imita o aplicativo nem guarda sua senha. Skill/rotina é caminho futuro, ainda não implementado.</li>
+            <li><strong>Chromecast:</strong> tocar/parar mídia fechada provado para áudio, sem endereço livre.</li>
+            <li><strong>Google Home:</strong> ainda não implementado — exige conta de desenvolvedor, vínculo OAuth e certificação do Google. Nada aqui promete Google Home hoje.</li>
           </ul>
         </article>
       </section>

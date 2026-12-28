@@ -828,7 +828,7 @@ COMMAND_DESCRIPTIONS = {
     "device.presence": "Reconferir a presença de aparelhos já conhecidos.",
     "device.wake": "Acordar e navegar no Fire TV Stick, ou só acordar o Xbox Series S.",
     "device.power.on": "Só acordar: Fire TV Stick ou Xbox Series S, sem navegação.",
-    "device.app.open": "Abrir um aplicativo da lista fechada no Fire TV Stick.",
+    "device.app.open": "Tentar abrir um aplicativo da lista fechada no Fire TV Stick; o Fire OS pode redirecionar para a tela inicial e o resultado honesto é unverified.",
     "device.media": "Tocar ou parar uma mídia da lista fechada no Chromecast da sala.",
 }
 
@@ -940,6 +940,89 @@ def _api_paths(home: str = API_HOME_PLACEHOLDER) -> dict:
         "commands_path": f"/v1/homes/{home}/commands",
         "command_path": "/v1/commands/<command_id>",
     }
+
+
+def integration_status() -> list[dict]:
+    """Frente 3: Amazon e Google Home só com o que ficou provado.
+
+    Nenhuma imitação de aplicativo, nenhuma senha/cookie de cliente,
+    nenhum comando prometido sem prova e política. A direção oficial
+    nos dois ecossistemas é invertida: Alexa/Google comandam produtos
+    de terceiro certificados; não entregam API para comandar livremente
+    o Echo/Fire TV/Nest do cliente.
+    """
+    return [
+        {
+            "id": "amazon-fire-tv",
+            "name": "Fire TV Stick (Amazon)",
+            "state": "local_proven_with_limit",
+            "proven": [
+                "acordar a TV via HDMI-CEC e navegar (teclas fechadas) pelo caminho local, com autorização do dono na tela",
+                "estado primeiro antes de agir; sucesso só com confirmação do aparelho",
+            ],
+            "limit": (
+                "Abrir aplicativo (Prime Video/Paramount) foi tentado em "
+                "27/12/2026: o lançamento foi aceito, mas o Fire OS "
+                "redirecionou para a tela inicial e o aplicativo não foi "
+                "confirmado em primeiro plano. Resultado honesto: "
+                "unverified/app_open_not_confirmed. Não prometa abertura "
+                "confirmada; ela pode depender de integração oficial da Amazon."
+            ),
+            "requires": "autorização do dono na tela da TV (uma vez); nenhuma conta ou senha Amazon",
+            "next_step": "decisão do dono sobre buscar integração oficial Amazon; sem isso, manter unverified",
+        },
+        {
+            "id": "amazon-echo-dot",
+            "name": "Echo Dot (Alexa)",
+            "state": "closed_no_official_direct_command",
+            "proven": [],
+            "limit": (
+                "Não existe API oficial para terceiro comandar livremente o "
+                "Echo do cliente (falar texto livre, mídia, volume ou rotina "
+                "existente). Login with Amazon entrega só perfil. Smart Home/"
+                "ACK são para a Alexa comandar o produto de terceiro. "
+                "Caminhos estreitos (skill customizada, rotina criada pelo "
+                "dono, eventos proativos em esquemas pré-definidos) exigem "
+                "conta de desenvolvedor, certificação da skill e configuração "
+                "do dono, e não estão implementados."
+            ),
+            "requires": "conta Amazon Developer + skill certificada pt-BR + rotina do dono, se um dia for aprovado",
+            "next_step": "decisão do dono: protótipo de skill/rotina em desenvolvimento ou manter fechado",
+        },
+        {
+            "id": "google-chromecast-cast",
+            "name": "Chromecast (Google Cast local)",
+            "state": "local_proven_with_limit",
+            "proven": [
+                "tocar áudio de demonstração e parar, confirmados pelo aparelho em 27/12/2026",
+            ],
+            "limit": (
+                "Só mídias da lista fechada; vídeo de demonstração retornou "
+                "unverified/load_failed. Sem URL livre e sem conteúdo arbitrário."
+            ),
+            "requires": "Chromecast na rede da casa; nenhuma conta Google guardada",
+            "next_step": "conteúdo real é etapa futura separada",
+        },
+        {
+            "id": "google-home",
+            "name": "Google Home",
+            "state": "not_implemented_requires_account_and_certification",
+            "proven": [],
+            "limit": (
+                "O caminho oficial Cloud-to-cloud é invertido: o Google "
+                "comanda endpoints da Vesta após vínculo de conta OAuth e "
+                "fulfillment do fabricante; publicar exige projeto no Google "
+                "Home Developer Console, perfil de empresa, Test Suite, "
+                "revisão de política e certificação Works with Google Home. "
+                "Home APIs (Android) e Home MCP (acesso antecipado) exigem "
+                "app/conta Google, OAuth e, no MCP, assinatura e aprovação; "
+                "Matter exige certificação CSA + Google. Nada disso está "
+                "implementado nem prometido."
+            ),
+            "requires": "conta/projeto Google Home Developer + OAuth/fulfillment + certificação, ou decisão Matter/CSA",
+            "next_step": "decisão do dono: abrir projeto de desenvolvimento Cloud-to-cloud ou aguardar",
+        },
+    ]
 
 
 def _presentation_document(catalog: list[dict]) -> str:
@@ -1077,6 +1160,18 @@ def _presentation_document(catalog: list[dict]) -> str:
         "unknown_field / invalid_idempotency_key / invalid_wait e",
         "429 too_many_attempts. Recusa nunca executa nada.",
         "",
+        "## Integrações Amazon e Google (limites provados)",
+        "",
+        "- Fire TV Stick: acordar/navegar local provado com autorização do",
+        "  dono na tela. Abrir aplicativo pode voltar unverified porque o",
+        "  Fire OS redireciona para a tela inicial; não prometa abertura.",
+        "- Echo Dot: fechado para comando direto. Não existe API oficial",
+        "  para comandar livremente o Echo do cliente; skill/rotina é",
+        "  caminho estreito futuro, ainda não implementado.",
+        "- Chromecast: tocar/parar mídia fechada local provado para áudio;",
+        "  sem URL livre. Google Home: não implementado; exige conta,",
+        "  OAuth/fulfillment e certificação. Não prometa Google Home.",
+        "",
         "## Regras que não mudam",
         "",
         "- Só comande quando o dono pedir, dentro do escopo da credencial.",
@@ -1202,6 +1297,7 @@ def public_api_presentation() -> dict:
                 "429 too_many_attempts": "muitas tentativas; aguarde",
             },
         },
+        "integrations": integration_status(),
         "document": _presentation_document(catalog),
     }
 
@@ -2277,6 +2373,7 @@ class GatewayService:
             "commands": catalog,
             "examples": [entry["example_request"] for entry in catalog],
             "outcomes": public_api_presentation()["outcomes"],
+            "integrations": integration_status(),
             "note": (
                 "Só comande quando o dono pedir, só estes comandos "
                 "fechados e só nesta casa. Reporte o outcome honesto: "

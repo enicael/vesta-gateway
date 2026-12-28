@@ -415,7 +415,7 @@ function fireControl(device, fireCommands) {
   const fire = fireState(fireCommands[0]);
   const fireDisabled = device.binding_status !== "active" || fireBusy ? "disabled" : "";
   return `
-      <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
+      <p class="muted">Ele fica ligado e a TV apagada: a Vesta invoca o Fire Stick para acordar a TV e navegar por ele. Abrir aplicativo é tentativa honesta: o Fire OS pode voltar para a tela inicial e aí fica sem confirmação. Na primeira vez, a TV pede autorização na tela — é uma vez só.</p>
       <div class="actions">
         <button class="primary" data-action="fire-wake" data-device="${escapeHtml(device.device_id)}" ${fireDisabled}>${fireBusy ? "Aguardando confirmação…" : "Acordar Fire Stick"}</button>
       </div>
@@ -500,7 +500,7 @@ function reportedPanel(device, item, fireCommands, searching, castCommands, xbox
   if (item.simulated) {
     note = "Aparelho simulado no protótipo, marcado como simulado ponta a ponta: ele não existe na sua casa e nenhum comando real é enviado para ele.";
   } else if (item.type === "echo" || item.local_control === "closed") {
-    note = "O Echo Dot é fechado para comando local: a Vesta não tenta comandá-lo nem imita o aplicativo da Amazon. Ele aparece aqui só como presença conhecida da casa.";
+    note = "O Echo Dot é fechado para comando direto: a Amazon não libera API oficial para comandar o Echo do cliente, a Vesta não tenta comandá-lo, não imita o aplicativo da Amazon e não guarda senha. Ele aparece aqui só como presença conhecida da casa; skill/rotina é caminho futuro ainda não implementado.";
   } else if (item.type === "unknown") {
     note = "A Vesta encontrou este aparelho, mas ainda não identificou o tipo dele. Nada é chutado aqui: confira a presença ou procure de novo para ela tentar reconhecer.";
   } else {
