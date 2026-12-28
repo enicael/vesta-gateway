@@ -167,6 +167,27 @@ fingidos.
   mesma credencial devolve o comando que já existe, nunca executa duas
   vezes. A credencial deve morar no cofre de quem vincula, nunca em
   chat ou memória de conversa.
+- Descoberta da API (correção da frente 2): vincular fácil não basta se
+  o Muse da pessoa não sabe onde a API mora. `GET /v1` é a apresentação
+  pública e estável, sem autenticação e sem nenhum dado de casa,
+  aparelho, rede ou credencial: o que a Vesta é, como vincular pelo
+  código de uso único, onde a API mora (mesma origem, caminho `/v1`),
+  como autenticar, as rotas, o corpo fechado de cada comando com
+  alvos, ações, aplicativos e mídias das listas fechadas, o formato das
+  respostas e os desfechos honestos `confirmed`, `unverified`, `failed`
+  e `pending` — em JSON e, com `Accept: text/markdown`, como documento.
+  O catálogo é gerado das listas fechadas do gateway, para nunca
+  divergir do que ele aceita. A troca do código (`POST /v1/link`)
+  devolve junto `presentation_path`, `discovery_path`, os caminhos da
+  casa e `what_you_can_do`, o resumo do escopo naquela casa, para o
+  Muse aprender no ato do vínculo. `GET /v1/discovery`, autenticado,
+  devolve para aquela credencial a casa, os aparelhos reportados
+  limpos, os comandos permitidos pelo escopo e exemplos de chamada
+  prontos, sem endereço da casa; credencial revogada é recusada antes.
+  No portal, ao gerar o código, aparece a instrução pronta para a
+  pessoa colar no Muse dela, com o código e o caminho da
+  apresentação nesta origem, com botão de copiar — ela não precisa
+  explicar nada.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 

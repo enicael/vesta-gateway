@@ -800,6 +800,429 @@ def _scope_from_json(raw: str) -> dict:
     }
 
 
+# Descoberta da API (correção da frente 2): vincular ficou fácil para a
+# pessoa, mas o Muse dela chega sem saber onde a API mora, quais chamadas
+# ela espera nem o que ela responde. A apresentação pública abaixo é o
+# documento que ensina isso a qualquer assistente, sem nenhum dado de
+# casa, aparelho, rede ou credencial: ela é gerada só das listas fechadas
+# acima, para nunca divergir do que o gateway realmente aceita. O caminho
+# é estável e sem autenticação; o que é de cada casa só aparece na
+# descoberta autenticada, dentro do escopo da credencial.
+API_BASE_PATH = "/v1"
+API_PRESENTATION_PATH = "/v1"
+API_LINK_PATH = "/v1/link"
+API_DISCOVERY_PATH = "/v1/discovery"
+API_HOME_PLACEHOLDER = "vesta-xxxxxx"
+COMMAND_ORDER = [
+    "system.status",
+    "device.discover",
+    "device.presence",
+    "device.wake",
+    "device.power.on",
+    "device.app.open",
+    "device.media",
+]
+COMMAND_DESCRIPTIONS = {
+    "system.status": "Estado da própria Vesta (conectada, versão, saúde do canal).",
+    "device.discover": "Procurar aparelhos na rede da casa e reportar só nome e tipo, sem endereço.",
+    "device.presence": "Reconferir a presença de aparelhos já conhecidos.",
+    "device.wake": "Acordar e navegar no Fire TV Stick, ou só acordar o Xbox Series S.",
+    "device.power.on": "Só acordar: Fire TV Stick ou Xbox Series S, sem navegação.",
+    "device.app.open": "Abrir um aplicativo da lista fechada no Fire TV Stick.",
+    "device.media": "Tocar ou parar uma mídia da lista fechada no Chromecast da sala.",
+}
+
+
+def _example_body(command: str, targets: list[str]) -> dict:
+    body: dict[str, Any] = {"command": command}
+    preferred = {
+        "device.presence": "all",
+        "device.wake": "fire-tv-stick",
+        "device.power.on": "fire-tv-stick",
+        "device.app.open": "fire-tv-stick",
+        "device.media": "sala-de-estar",
+    }.get(command)
+    if preferred is not None:
+        body["target"] = preferred if preferred in targets else targets[0]
+    if command in {"device.wake", "device.power.on"}:
+        body["action"] = "wake"
+    elif command == "device.app.open":
+        body["app"] = "prime-video"
+    elif command == "device.media":
+        body["action"] = "play"
+        body["media"] = "demo-audio"
+    body["idempotency_key"] = "pedido-unico-desta-chamada"
+    return body
+
+
+def command_catalog(
+    commands: Any = None,
+    scope_targets: Any = None,
+    home: str = API_HOME_PLACEHOLDER,
+) -> list[dict]:
+    """Catálogo fechado de comandos, gerado das listas que o gateway aceita.
+
+    Com escopo, só entram os comandos permitidos e os alvos que o escopo
+    alcança — a descoberta nunca promete o que a credencial não pode.
+    """
+    allowed = set(commands) if commands is not None else set(IMPLEMENTED_COMMANDS)
+    catalog = []
+    for command in COMMAND_ORDER:
+        if command not in allowed:
+            continue
+        targets = sorted(COMMAND_TARGETS[command])
+        if scope_targets is not None:
+            targets = [t for t in targets if t in set(scope_targets)]
+            if not targets:
+                continue
+        actions_by_target = {}
+        for target in targets:
+            actions = TARGET_ACTIONS.get((command, target))
+            if actions is None:
+                actions = COMMAND_ACTIONS.get(command)
+            if actions is not None:
+                actions_by_target[target] = sorted(actions)
+        required = ["command"]
+        optional = ["target", "idempotency_key"]
+        if command in REQUIRED_ACTION_COMMANDS:
+            required.append("action")
+        elif command in COMMAND_ACTIONS:
+            optional.append("action")
+        if command in APP_COMMANDS:
+            required.append("app")
+        if command in MEDIA_COMMANDS:
+            optional.append("media")
+        entry: dict[str, Any] = {
+            "command": command,
+            "description": COMMAND_DESCRIPTIONS[command],
+            "targets": targets,
+            "default_target": (
+                DEFAULT_TARGETS[command]
+                if DEFAULT_TARGETS[command] in targets
+                else targets[0]
+            ),
+            "required_fields": required,
+            "optional_fields": optional,
+            "example_request": {
+                "method": "POST",
+                "path": f"/v1/homes/{home}/commands?wait=15",
+                "headers": {
+                    "Authorization": "Bearer <credencial>",
+                    "Content-Type": "application/json",
+                },
+                "body": _example_body(command, targets),
+            },
+        }
+        if actions_by_target:
+            entry["actions_by_target"] = actions_by_target
+            if command in DEFAULT_ACTIONS:
+                entry["default_action"] = DEFAULT_ACTIONS[command]
+            if command == "device.wake":
+                entry["action_aliases"] = dict(ACTION_ALIASES)
+        if command in APP_COMMANDS:
+            entry["apps"] = sorted(FIRE_TV_APPS)
+        if command in MEDIA_COMMANDS:
+            entry["media_items"] = sorted(MEDIA_ITEMS)
+            entry["media_rule"] = "media é opcional e só acompanha action=play; com stop, não envie media."
+        catalog.append(entry)
+    return catalog
+
+
+def _api_paths(home: str = API_HOME_PLACEHOLDER) -> dict:
+    return {
+        "base_path": API_BASE_PATH,
+        "presentation_path": API_PRESENTATION_PATH,
+        "link_path": API_LINK_PATH,
+        "discovery_path": API_DISCOVERY_PATH,
+        "me_path": "/v1/me",
+        "homes_path": "/v1/homes",
+        "devices_path": f"/v1/homes/{home}/devices",
+        "commands_path": f"/v1/homes/{home}/commands",
+        "command_path": "/v1/commands/<command_id>",
+    }
+
+
+def _presentation_document(catalog: list[dict]) -> str:
+    lines = [
+        "# Vesta — apresentação da API para o Muse da casa",
+        "",
+        "Você está lendo isto porque o dono de uma casa com uma Vesta quer que",
+        "você, o Muse dele, comande a casa dele. A Vesta é um aparelho na rede",
+        "da casa: você pede por esta API, o servidor repassa pelo canal seguro",
+        "que a Vesta mantém aberto, ela executa na casa e a confirmação volta.",
+        "Muse pensa. Vesta executa. A casa responde.",
+        "",
+        "Este documento é público e não contém dado de nenhuma casa. O que é",
+        "da casa do seu dono (aparelhos, escopo, exemplos prontos) você lê",
+        "depois de vincular, na descoberta autenticada.",
+        "",
+        "## Onde a API mora",
+        "",
+        "A base é a mesma origem (esquema + domínio) de onde você leu este",
+        "documento, no caminho /v1. Exemplo: se você leu",
+        "https://exemplo.invalid/v1, a base é https://exemplo.invalid/v1 e as",
+        "rotas abaixo são relativas a essa origem. Não invente outro endereço.",
+        "",
+        "## Como vincular (uma vez)",
+        "",
+        "1. O dono gera no portal da Vesta, na seção \"Vincular meu Muse\", um",
+        "   código curto de uso único no formato XXXX-XXXX, válido por 10 minutos.",
+        "   Ele cola para você uma instrução pronta com esse código e o caminho",
+        "   desta apresentação. Se o código vencer, peça um novo; não tente adivinhar.",
+        "2. Troque o código pela credencial, sem autenticação:",
+        "   POST /v1/link   Content-Type: application/json",
+        "   {\"code\": \"XXXX-XXXX\"}",
+        "3. A resposta 201 traz a credencial uma única vez, a casa vinculada",
+        "   (device_id), o escopo, o caminho desta apresentação e um resumo do",
+        "   que a credencial pode fazer naquela casa. Guarde a credencial no",
+        "   cofre seguro disponível para você. Nunca mostre, repita ou guarde a",
+        "   credencial em conversa ou memória de conversa. No servidor fica só",
+        "   a impressão (hash) dela; se você perder, o dono gera outro vínculo.",
+        "4. Logo após vincular, leia a descoberta autenticada (abaixo) e",
+        "   confirme ao dono, em linguagem simples, o que você pode fazer na",
+        "   casa dele. Só comande quando ele pedir.",
+        "",
+        "## Como autenticar",
+        "",
+        "Toda rota, exceto GET /v1 e POST /v1/link, exige o cabeçalho:",
+        "Authorization: Bearer <credencial>",
+        "A credencial é própria daquela casa e daquele dono, tem escopo fechado",
+        "(uma casa, comandos e talvez alvos) e o dono pode revogar num clique",
+        "no portal; revogada, ela para na hora (403 credential_revoked).",
+        "",
+        "## Rotas",
+        "",
+        "- GET /v1 — esta apresentação, pública, sem dado de casa.",
+        "- POST /v1/link — troca o código de uso único pela credencial (201).",
+        "- GET /v1/me — quem a credencial é: nome, casa e escopo.",
+        "- GET /v1/discovery — descoberta autenticada da casa desta credencial:",
+        "  casa, aparelhos reportados limpos, comandos permitidos pelo escopo",
+        "  e exemplos de chamada prontos, já com a casa certa no caminho.",
+        "- GET /v1/homes — a casa que a credencial alcança (só a dela).",
+        "- GET /v1/homes/<vesta-xxxxxx>/devices — aparelhos reportados pela",
+        "  Vesta, só nome, tipo, estado e confiança; endereço da casa nunca sai.",
+        "- POST /v1/homes/<vesta-xxxxxx>/commands?wait=15 — envia um comando",
+        "  fechado e espera até 15 s pela confirmação (wait aceita 0 a 20).",
+        "- GET /v1/commands/<command_id>?wait=15 — consulta/espera o desfecho",
+        "  de um comando já enviado.",
+        "",
+        "## Corpo fechado do comando",
+        "",
+        "POST /v1/homes/<vesta-xxxxxx>/commands aceita somente estes campos:",
+        "command (obrigatório), target, action, app, media e idempotency_key.",
+        "Qualquer campo extra (url, address, shell, params, payload...) é",
+        "recusado com 422 unknown_field e nada é executado. Não existe proxy",
+        "genérico, endereço livre nem comando fora das listas abaixo.",
+        "Use uma idempotency_key única por pedido do dono (8 a 128 caracteres,",
+        "começando com letra ou número; letras, números, . _ : -): repetir a",
+        "chamada com a mesma chave devolve o mesmo comando sem executar de",
+        "novo; a mesma chave com comando diferente é 409 idempotency_conflict.",
+        "",
+        "## Comandos fechados",
+        "",
+    ]
+    for entry in catalog:
+        lines.append(f"### {entry['command']}")
+        lines.append(entry["description"])
+        lines.append(f"- Alvos (target): {', '.join(entry['targets'])} (padrão: {entry['default_target']})")
+        if "actions_by_target" in entry:
+            for target, actions in entry["actions_by_target"].items():
+                lines.append(f"- Ações (action) em {target}: {', '.join(actions)}")
+            if "default_action" in entry:
+                lines.append(f"- Ação padrão: {entry['default_action']}")
+            if "action_aliases" in entry:
+                aliases = ", ".join(
+                    f"{k}={v}" for k, v in sorted(entry["action_aliases"].items())
+                )
+                lines.append(f"- Apelidos de ação aceitos: {aliases}")
+        if "apps" in entry:
+            lines.append(f"- Aplicativos (app, obrigatório): {', '.join(entry['apps'])}")
+        if "media_items" in entry:
+            lines.append(f"- Mídias (media, opcional só com play): {', '.join(entry['media_items'])}")
+        lines.append(
+            "- Campos obrigatórios: " + ", ".join(entry["required_fields"])
+            + " · opcionais: " + ", ".join(entry["optional_fields"])
+        )
+        example = entry["example_request"]
+        lines.append(f"- Exemplo: {example['method']} {example['path']}")
+        lines.append("  " + json.dumps(example["body"], ensure_ascii=False))
+        lines.append("")
+    lines += [
+        "Nos exemplos, vesta-xxxxxx é um espaço reservado: use a casa real que",
+        "veio na troca do vínculo ou na descoberta autenticada.",
+        "",
+        "## Respostas e estados honestos",
+        "",
+        "Comando enviado responde {\"command\": {...}} com command_id, command,",
+        "target, action, app, media, status, outcome, reason,",
+        "needs_real_state_check, response_data, created_at e final_at.",
+        "HTTP 202 significa ainda pendente; 200, desfecho final. O campo que",
+        "você reporta ao dono é outcome, nunca um sucesso inventado:",
+        "- confirmed: a Vesta/o aparelho confirmou. Só aqui diga que fez.",
+        "- unverified: executou sem confirmar (ou duplicado ambíguo). Diga que",
+        "  não confirmou e, se needs_real_state_check for true, que é preciso",
+        "  conferir o estado real antes de repetir.",
+        "- failed: falhou, com reason. Diga o motivo em linguagem simples.",
+        "- pending: ainda sem desfecho. Consulte GET /v1/commands/<command_id>",
+        "  com wait antes de concluir qualquer coisa.",
+        "status detalha a etapa (queued, sent, received, processing, success,",
+        "unverified, failed, timeout, rejected, duplicate).",
+        "",
+        "Erros respondem {\"error\": \"<codigo>\", \"message\": \"<texto>\"}:",
+        "401 invalid_link_code (código inválido, vencido ou já usado),",
+        "401 invalid_credential, 403 credential_revoked, 403 out_of_scope",
+        "(casa, comando ou alvo fora do escopo), 404 not_found /",
+        "command_not_found, 409 idempotency_conflict, 422 unknown_command /",
+        "unknown_target / unknown_action / unknown_app / unknown_media /",
+        "unknown_field / invalid_idempotency_key / invalid_wait e",
+        "429 too_many_attempts. Recusa nunca executa nada.",
+        "",
+        "## Regras que não mudam",
+        "",
+        "- Só comande quando o dono pedir, dentro do escopo da credencial.",
+        "- Nunca peça nem guarde senha de Wi-Fi, de conta de terceiros ou da",
+        "  casa; a Vesta não precisa disso e esta API não aceita.",
+        "- Endereço de rede da casa nunca sai da Vesta: não tente obtê-lo.",
+        "- Aparelho simulado é simulado e Echo Dot é fechado para comando",
+        "  local; não prometa o que a descoberta não mostra como permitido.",
+        "- Tudo fica no histórico do portal, com quem pediu. O dono pode",
+        "  revogar a credencial a qualquer momento.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def public_api_presentation() -> dict:
+    """Apresentação pública da API: ensina qualquer Muse, sem dado de casa."""
+    catalog = command_catalog()
+    return {
+        "service": "vesta-gateway",
+        "api_version": "v1",
+        "title": "Vesta — apresentação da API para o Muse da casa",
+        "what_is_vesta": (
+            "A Vesta é um aparelho na rede da casa. O Muse do dono pede por "
+            "esta API, o servidor repassa pelo canal seguro que a Vesta "
+            "mantém aberto, ela executa na casa e a confirmação volta. "
+            "Muse pensa. Vesta executa. A casa responde."
+        ),
+        "base_path": API_BASE_PATH,
+        "base_rule": (
+            "A base é a mesma origem de onde este documento foi lido, no "
+            "caminho /v1. As rotas são relativas a essa origem."
+        ),
+        "paths": _api_paths(),
+        "linking": {
+            "how": (
+                "O dono gera no portal, em \"Vincular meu Muse\", um código "
+                "curto de uso único e cola para o Muse dele a instrução "
+                "pronta com o código e o caminho desta apresentação."
+            ),
+            "code_format": "XXXX-XXXX",
+            "code_ttl_seconds": LINK_CODE_TTL_SECONDS,
+            "exchange": {
+                "method": "POST",
+                "path": API_LINK_PATH,
+                "headers": {"Content-Type": "application/json"},
+                "body": {"code": "XXXX-XXXX"},
+                "response_status": 201,
+                "response_fields": [
+                    "credential (uma única vez; guarde no cofre, nunca em conversa)",
+                    "credential_id",
+                    "device_id (a casa vinculada)",
+                    "label",
+                    "scope",
+                    "presentation_path",
+                    "discovery_path",
+                    "what_you_can_do (resumo do escopo naquela casa)",
+                ],
+            },
+        },
+        "authentication": {
+            "header": "Authorization: Bearer <credencial>",
+            "public_routes": ["GET /v1", "POST /v1/link"],
+            "scope": (
+                "Cada credencial alcança uma casa, comandos da lista "
+                "fechada e, opcionalmente, alvos fechados. O dono revoga "
+                "num clique no portal e a revogação vale na hora."
+            ),
+        },
+        "routes": [
+            {"method": "GET", "path": "/v1", "auth": False,
+             "description": "Esta apresentação pública, sem dado de casa."},
+            {"method": "POST", "path": "/v1/link", "auth": False,
+             "description": "Troca o código de uso único pela credencial."},
+            {"method": "GET", "path": "/v1/me", "auth": True,
+             "description": "Nome, casa e escopo da credencial."},
+            {"method": "GET", "path": "/v1/discovery", "auth": True,
+             "description": "Casa, aparelhos reportados, comandos do escopo e exemplos prontos."},
+            {"method": "GET", "path": "/v1/homes", "auth": True,
+             "description": "A casa que a credencial alcança."},
+            {"method": "GET", "path": "/v1/homes/<vesta-xxxxxx>/devices", "auth": True,
+             "description": "Aparelhos reportados limpos, sem endereço da casa."},
+            {"method": "POST", "path": "/v1/homes/<vesta-xxxxxx>/commands?wait=15", "auth": True,
+             "description": "Envia um comando fechado e espera a confirmação (wait de 0 a 20 s)."},
+            {"method": "GET", "path": "/v1/commands/<command_id>?wait=15", "auth": True,
+             "description": "Consulta/espera o desfecho de um comando."},
+        ],
+        "command_body": {
+            "allowed_fields": [
+                "command", "target", "action", "app", "media", "idempotency_key",
+            ],
+            "rule": (
+                "Corpo fechado: campo extra é recusado com 422 "
+                "unknown_field e nada é executado. Sem proxy genérico, "
+                "sem endereço livre, sem comando fora das listas."
+            ),
+            "idempotency_key": (
+                "Única por pedido do dono, 8 a 128 caracteres começando "
+                "com letra ou número. Repetir com a mesma chave devolve o "
+                "mesmo comando sem executar de novo."
+            ),
+        },
+        "commands": catalog,
+        "outcomes": {
+            "confirmed": "A Vesta/o aparelho confirmou. Só aqui diga que fez.",
+            "unverified": (
+                "Executou sem confirmar (ou duplicado ambíguo). Diga que "
+                "não confirmou; com needs_real_state_check, confira o "
+                "estado real antes de repetir."
+            ),
+            "failed": "Falhou, com reason. Diga o motivo em linguagem simples.",
+            "pending": "Ainda sem desfecho. Consulte o comando com wait.",
+        },
+        "errors": {
+            "format": {"error": "<codigo>", "message": "<texto>"},
+            "codes": {
+                "401 invalid_link_code": "código inválido, vencido ou já usado",
+                "401 invalid_credential": "credencial inválida",
+                "403 credential_revoked": "credencial revogada pelo dono",
+                "403 out_of_scope": "casa, comando ou alvo fora do escopo",
+                "404 not_found/command_not_found": "rota ou comando inexistente",
+                "409 idempotency_conflict": "chave já usada com outro comando",
+                "422 unknown_*": "comando, alvo, ação, aplicativo, mídia ou campo fora das listas fechadas",
+                "429 too_many_attempts": "muitas tentativas; aguarde",
+            },
+        },
+        "document": _presentation_document(catalog),
+    }
+
+
+def _scope_summary(scope: dict, home: str) -> dict:
+    """Resumo do que a credencial pode fazer naquela casa, para o vínculo."""
+    catalog = command_catalog(scope["commands"], scope["targets"], home)
+    return {
+        "home": home,
+        "commands": [entry["command"] for entry in catalog],
+        "targets": scope["targets"],
+        "can": catalog,
+        "note": (
+            "Só estes comandos fechados, só nesta casa. Fora disso a API "
+            "recusa sem executar nada. Leia GET /v1/discovery para os "
+            "aparelhos reportados e exemplos prontos."
+        ),
+    }
+
+
+
 class GatewayService:
     def __init__(self, config: Config, db: Database, publisher: Publisher | None = None):
         self.config = config
@@ -1619,6 +2042,13 @@ class GatewayService:
             "label": label,
             "scope": scope,
             "expires_at": expires_at,
+            # O portal monta a instrução pronta com estes caminhos: a
+            # pessoa cola no Muse dela e ele aprende sozinho onde a
+            # API mora, sem ela precisar explicar nada.
+            "api_base_path": API_BASE_PATH,
+            "presentation_path": API_PRESENTATION_PATH,
+            "link_path": API_LINK_PATH,
+            "discovery_path": API_DISCOVERY_PATH,
         }
 
     def exchange_link_code(self, code: Any) -> dict:
@@ -1687,6 +2117,20 @@ class GatewayService:
             "label": row["label"],
             "scope": scope,
             "created_at": now,
+            # O Muse aprende no ato do vínculo: onde a API mora, onde
+            # está a apresentação completa, onde ler a descoberta da
+            # casa e o resumo do que esta credencial pode fazer nela.
+            "api_base_path": API_BASE_PATH,
+            "presentation_path": API_PRESENTATION_PATH,
+            "discovery_path": API_DISCOVERY_PATH,
+            "paths": _api_paths(row["device_id"]),
+            "what_you_can_do": _scope_summary(scope, row["device_id"]),
+            "next_steps": [
+                "Guarde a credencial no cofre seguro; ela não aparece de novo e nunca vai para conversa ou memória.",
+                f"Leia GET {API_PRESENTATION_PATH} na mesma origem para a apresentação completa da API.",
+                f"Leia GET {API_DISCOVERY_PATH} com Authorization: Bearer <credencial> para a casa, os aparelhos reportados e exemplos prontos.",
+                "Confirme ao dono, em linguagem simples, o que você pode fazer na casa dele. Só comande quando ele pedir.",
+            ],
         }
 
     def authenticate_credential(self, token: Any) -> dict:
@@ -1798,6 +2242,46 @@ class GatewayService:
             "reported_devices": device["reported_devices"],
             "reported_devices_at": device["reported_devices_at"],
             "reported_devices_state": device["reported_devices_state"],
+        }
+
+    def api_discovery(self, credential: dict) -> dict:
+        """Descoberta autenticada: a casa desta credencial, sem endereço.
+
+        Devolve a casa, os aparelhos reportados limpos, os comandos que
+        o escopo permite (com alvos, ações, aplicativos e mídias das
+        listas fechadas) e exemplos de chamada prontos, já com a casa
+        certa no caminho. Credencial revogada nem chega aqui: a
+        autenticação recusa antes. Fora do escopo não aparece como
+        permitido — a descoberta nunca promete o que não pode.
+        """
+        home = self.api_home(credential, credential["device_id"])
+        scope = credential["scope"]
+        catalog = command_catalog(
+            scope["commands"], scope["targets"], credential["device_id"]
+        )
+        return {
+            "credential_id": credential["credential_id"],
+            "label": credential["label"],
+            "home": home["home"],
+            "display_name": home["display_name"],
+            "binding_status": home["binding_status"],
+            "online": home["online"],
+            "last_seen_at": home["last_seen_at"],
+            "reported_devices": home["reported_devices"],
+            "reported_devices_at": home["reported_devices_at"],
+            "reported_devices_state": home["reported_devices_state"],
+            "scope": scope,
+            "presentation_path": API_PRESENTATION_PATH,
+            "discovery_path": API_DISCOVERY_PATH,
+            "paths": _api_paths(credential["device_id"]),
+            "commands": catalog,
+            "examples": [entry["example_request"] for entry in catalog],
+            "outcomes": public_api_presentation()["outcomes"],
+            "note": (
+                "Só comande quando o dono pedir, só estes comandos "
+                "fechados e só nesta casa. Reporte o outcome honesto: "
+                "confirmed, unverified, failed ou pending."
+            ),
         }
 
     def api_create_command(

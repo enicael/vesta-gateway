@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .config import Config
 from .db import Database
-from .gateway import GatewayError, GatewayService
+from .gateway import GatewayError, GatewayService, public_api_presentation
 from .mqtt_client import MqttClient
 from .security import SessionSigner
 
@@ -85,7 +85,7 @@ def make_handler(app: Application):
                 if path.startswith("/api/"):
                     self._api(method, path, parse_qs(parsed.query))
                     return
-                if path.startswith("/v1/"):
+                if path in {"/v1", "/v1/"} or path.startswith("/v1/"):
                     self._v1(method, path, parse_qs(parsed.query))
                     return
                 self._send_error_json(404, "not_found", "rota nao encontrada")
@@ -264,6 +264,18 @@ def make_handler(app: Application):
             (Authorization: Bearer), escopo fechado, mesmo envelope e
             mesma resposta honesta do portal. Nada de proxy genérico.
             """
+            # Apresentação pública da API: endereço estável, sem
+            # autenticação e sem nenhum dado de casa, para qualquer
+            # Muse aprender onde a API mora e como comandar. Quem
+            # pede texto recebe o documento; o padrão é o JSON completo.
+            if method == "GET" and path in {"/v1", "/v1/"}:
+                presentation = public_api_presentation()
+                accept = self.headers.get("Accept", "")
+                if "text/markdown" in accept or "text/plain" in accept:
+                    self._send_text(200, presentation["document"])
+                else:
+                    self._send_json(200, presentation)
+                return
             if method == "POST" and path == "/v1/link":
                 key = f"link:{self.client_address[0]}"
                 if not app.login_allowed(key):
@@ -285,6 +297,9 @@ def make_handler(app: Application):
                 return
 
             credential = self._require_credential()
+            if method == "GET" and path == "/v1/discovery":
+                self._send_json(200, app.service.api_discovery(credential))
+                return
             if method == "GET" and path == "/v1/me":
                 self._send_json(
                     200,
@@ -473,6 +488,14 @@ def make_handler(app: Application):
             self.send_response(HTTPStatus.OK)
             self._common_headers(content_type, len(data))
             self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_text(self, status: int, text: str) -> None:
+            data = text.encode("utf-8")
+            self.send_response(status)
+            self._common_headers("text/markdown; charset=utf-8", len(data))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 

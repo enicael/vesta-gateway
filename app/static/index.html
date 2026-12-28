@@ -353,7 +353,7 @@
           <div>
             <p class="eyebrow">SEU MUSE</p>
             <h2 id="muse-title">Vincular meu Muse</h2>
-            <p class="muted">Com o vínculo, seu Muse comanda a casa direto pela API autenticada — sem abrir este portal e sem navegador no meio. Você gera um código curto de uso único, passa o código para o seu Muse e ele troca o código por uma credencial própria desta casa. A credencial nunca aparece aqui de novo: no servidor fica só a impressão dela. Revogar é um clique e vale na hora.</p>
+            <p class="muted">Com o vínculo, seu Muse comanda a casa direto pela API autenticada — sem abrir este portal e sem navegador no meio. Você gera um código curto de uso único e cola no seu Muse a instrução pronta que aparece aqui — ela leva o código e o caminho da apresentação da API, e ele troca o código por uma credencial própria desta casa aprendendo sozinho como comandar. A credencial nunca aparece aqui de novo: no servidor fica só a impressão dela. Revogar é um clique e vale na hora.</p>
           </div>
         </div>
         <form id="muse-link-form">
@@ -376,6 +376,12 @@
           <p class="muted">Código de vínculo, válido por poucos minutos e de uso único. Passe este código para o seu Muse agora:</p>
           <strong id="muse-code-value"></strong>
           <p class="muted" id="muse-code-expiry"></p>
+          <p class="muted">Mais fácil: copie a instrução pronta abaixo e cole no seu Muse. Ela já leva o código e o caminho da apresentação da API — ele aprende sozinho onde a API mora e como comandar, sem você precisar explicar nada.</p>
+          <label class="muse-instruction-label">Instrução pronta para colar no seu Muse
+            <textarea id="muse-instruction" rows="9" readonly></textarea>
+          </label>
+          <button id="muse-copy-instruction" type="button">Copiar instrução</button>
+          <p class="muted" id="muse-copy-feedback" role="status"></p>
         </div>
         <h3>Credenciais vinculadas</h3>
         <div id="muse-credentials"></div>

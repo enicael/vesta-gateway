@@ -935,10 +935,39 @@ $("#muse-link-form").addEventListener("submit", async (event) => {
     $("#muse-code-value").textContent = data.link_code.code;
     $("#muse-code-expiry").textContent =
       `Vence ${formatTime(data.link_code.expires_at)}. Depois da troca, este código não serve mais.`;
+    // Instrução pronta para colar no Muse: leva o código e o caminho
+    // da apresentação da API nesta mesma origem, para ele aprender
+    // sozinho onde a API mora, como vincular e como comandar. A
+    // pessoa não precisa explicar nada.
+    const origin = window.location.origin;
+    const presentationPath = data.link_code.presentation_path || "/v1";
+    const linkPath = data.link_code.link_path || "/v1/link";
+    const discoveryPath = data.link_code.discovery_path || "/v1/discovery";
+    $("#muse-instruction").value = [
+      "Vincule-se à minha Vesta para comandar a minha casa quando eu pedir.",
+      `1. Leia a apresentação da API em ${origin}${presentationPath} — ela ensina onde a API mora, as chamadas que ela espera e o que ela responde.`,
+      `2. Meu código de vínculo, de uso único e válido por poucos minutos, é ${data.link_code.code}. Troque o código agora: POST ${origin}${linkPath} com {"code": "${data.link_code.code}"}.`,
+      "3. Guarde a credencial retornada no cofre seguro, sem mostrar nem repetir o valor para mim ou em conversa.",
+      `4. Depois leia GET ${origin}${discoveryPath} com Authorization: Bearer <credencial> e me confirme, em linguagem simples, o que você pode fazer na minha casa.`,
+      "Só comande quando eu pedir e reporte o desfecho honesto: confirmado, não verificado, falhou ou pendente.",
+    ].join("\n");
+    $("#muse-copy-feedback").textContent = "";
     $("#muse-code").hidden = false;
     await refresh();
   } catch (error) {
     $("#muse-link-error").textContent = error.message;
+  }
+});
+
+$("#muse-copy-instruction").addEventListener("click", async () => {
+  const instruction = $("#muse-instruction");
+  try {
+    await navigator.clipboard.writeText(instruction.value);
+    $("#muse-copy-feedback").textContent = "Instrução copiada. Cole no seu Muse agora, antes de o código vencer.";
+  } catch {
+    instruction.focus();
+    instruction.select();
+    $("#muse-copy-feedback").textContent = "Selecionei a instrução: copie e cole no seu Muse agora, antes de o código vencer.";
   }
 });
 
