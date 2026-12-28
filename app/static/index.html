@@ -388,6 +388,36 @@
         <p id="muse-credentials-empty" class="muted">Nenhuma credencial vinculada ainda.</p>
       </section>
 
+      <section class="card" aria-labelledby="media-title">
+        <div class="section-title">
+          <div>
+            <p class="eyebrow">CHROMECAST</p>
+            <h2 id="media-title">Biblioteca de mídia</h2>
+            <p class="muted">Cadastre aqui o vídeo ou a música com um nome amigável. Depois é só pedir ao seu Muse pelo nome — “toca <em>nome</em> na TV” — sem mandar endereço nenhum na conversa. Aceita vídeo direto MP4/WebM e áudio MP3/M4A/AAC/OGG/WAV/FLAC em endereço HTTPS público. Link do YouTube pode ficar cadastrado, mas ainda não toca: exige receiver Cast customizado registrado no Google, e a Vesta não baixa nem extrai vídeo do YouTube.</p>
+          </div>
+        </div>
+        <form id="media-form">
+          <label>Casa (sua Vesta)
+            <select id="media-device" required></select>
+          </label>
+          <label>Nome amigável
+            <input id="media-name" maxlength="80" placeholder="Ex.: Show ao vivo" required>
+          </label>
+          <label>Endereço do conteúdo
+            <input id="media-url" type="url" placeholder="https://…/video.mp4 ou link do YouTube" required>
+          </label>
+          <button class="primary" type="submit">Cadastrar na biblioteca</button>
+          <p id="media-error" class="error" role="alert"></p>
+          <p class="muted" id="media-feedback" role="status"></p>
+        </form>
+        <h3>Conteúdos cadastrados</h3>
+        <div id="media-library"></div>
+        <p id="media-library-empty" class="muted">Nenhum conteúdo cadastrado ainda.</p>
+        <div class="actions">
+          <button id="media-stop" type="button">Parar Chromecast</button>
+        </div>
+      </section>
+
       <section class="grid">
         <form id="bind-form" class="card">
           <h2>Vincular unidade</h2>
@@ -425,7 +455,7 @@
           <ul>
             <li><strong>Fire TV Stick:</strong> acordar e navegar provados localmente, com autorização sua na tela. Abrir aplicativo pode ficar sem confirmação pelo Fire OS.</li>
             <li><strong>Echo Dot:</strong> fechado para comando direto — a Amazon não libera API oficial para comandar o Echo do cliente, e a Vesta não imita o aplicativo nem guarda sua senha. Skill/rotina é caminho futuro, ainda não implementado.</li>
-            <li><strong>Chromecast:</strong> tocar/parar mídia fechada provado para áudio, sem endereço livre.</li>
+            <li><strong>Chromecast:</strong> tocar/parar áudio de demonstração provado; biblioteca do dono é pedida pelo nome, sem endereço livre do Muse. YouTube exige receiver customizado registrado e ainda não toca.</li>
             <li><strong>Google Home:</strong> ainda não implementado — exige conta de desenvolvedor, vínculo OAuth e certificação do Google. Nada aqui promete Google Home hoje.</li>
           </ul>
         </article>

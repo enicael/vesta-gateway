@@ -220,6 +220,42 @@ def make_handler(app: Application):
                     self._send_json(status, {"command": command})
                     return
 
+            match = re.fullmatch(
+                r"/api/devices/(vesta-[0-9a-f]{6})/media-library", path
+            )
+            if match:
+                device_id = match.group(1)
+                if method == "GET":
+                    self._send_json(
+                        200, app.service.list_media_library(owner_id, device_id)
+                    )
+                    return
+                if method == "POST":
+                    body = self._read_json_body()
+                    if set(body) - {"title", "source_url"}:
+                        raise GatewayError(
+                            422, "unknown_field",
+                            "campo fora do corpo fechado da biblioteca",
+                        )
+                    item = app.service.add_media_library_item(
+                        owner_id, device_id, body.get("title"), body.get("source_url")
+                    )
+                    self._send_json(201, {"item": item})
+                    return
+            match = re.fullmatch(
+                r"/api/devices/(vesta-[0-9a-f]{6})/media-library/([0-9]+)/remove",
+                path,
+            )
+            if method == "POST" and match:
+                self._read_json_body(required=False)
+                self._send_json(
+                    200,
+                    app.service.remove_media_library_item(
+                        owner_id, match.group(1), match.group(2)
+                    ),
+                )
+                return
+
             match = re.fullmatch(r"/api/commands/([A-Za-z0-9._:-]+)", path)
             if method == "GET" and match:
                 self._send_json(
@@ -319,6 +355,14 @@ def make_handler(app: Application):
             if method == "GET" and match:
                 self._send_json(
                     200, app.service.api_home(credential, match.group(1))
+                )
+                return
+            match = re.fullmatch(
+                r"/v1/homes/(vesta-[0-9a-f]{6})/media-library", path
+            )
+            if method == "GET" and match:
+                self._send_json(
+                    200, app.service.api_media_library(credential, match.group(1))
                 )
                 return
             match = re.fullmatch(r"/v1/homes/(vesta-[0-9a-f]{6})/commands", path)

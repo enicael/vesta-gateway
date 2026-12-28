@@ -10,6 +10,8 @@ const state = {
   historyExpanded: new Set(),
   credentials: [],
   pendingLinkCodes: [],
+  mediaLibrary: [],
+  mediaDeviceId: "",
 };
 
 // Histórico: só os últimos cinco na tela; expandir mostra o restante
@@ -107,7 +109,7 @@ const castMediaLabels = {
 function commandLabel(command) {
   if (command.command === "device.media") {
     if (command.action === "stop") return "Chromecast · parar";
-    const media = castMediaLabels[command.media] || "demonstração";
+    const media = command.media_title || castMediaLabels[command.media] || "biblioteca";
     return `Chromecast · tocar ${media}`;
   }
   if (command.command === "device.app.open") {
@@ -832,6 +834,33 @@ function renderCredentials() {
   $("#muse-credentials-empty").hidden = Boolean(pending || credentials);
 }
 
+function renderMediaLibrary() {
+  const select = $("#media-device");
+  const current = state.mediaDeviceId || select.value;
+  const active = state.devices.filter((device) => device.binding_status === "active");
+  select.innerHTML = active.map((device) =>
+    `<option value="${escapeHtml(device.device_id)}">${escapeHtml(device.display_name)} (${escapeHtml(device.device_id)})</option>`
+  ).join("");
+  if (active.some((device) => device.device_id === current)) select.value = current;
+  state.mediaDeviceId = select.value || "";
+  const kindLabels = { video: "vídeo", audio: "música", youtube: "YouTube" };
+  $("#media-library").innerHTML = state.mediaLibrary.map((item) => `
+    <div class="command">
+      <div>
+        <strong>${escapeHtml(item.title)}</strong>
+        <small>${escapeHtml(kindLabels[item.kind] || item.kind)} · peça pelo nome ou por ${escapeHtml(item.media)}</small>
+        ${item.playable
+          ? `<small>pronto para pedir; confirmação só com o Chromecast reproduzindo</small>`
+          : `<small class="warning">ainda não toca: YouTube exige receiver Cast customizado registrado</small>`}
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" data-media-play="${escapeHtml(item.media)}" ${item.playable ? "" : "disabled"}>Tocar</button>
+        <button type="button" class="danger" data-media-remove="${escapeHtml(item.id)}">Remover</button>
+      </div>
+    </div>`).join("");
+  $("#media-library-empty").hidden = state.mediaLibrary.length !== 0;
+}
+
 async function refresh() {
   const me = await api("/api/me");
   state.csrf = me.csrf_token;
@@ -852,6 +881,17 @@ async function refresh() {
   state.credentials = muse.credentials;
   state.pendingLinkCodes = muse.pending_link_codes;
   renderCredentials();
+  const mediaDevice = state.devices.find((device) =>
+    device.binding_status === "active" &&
+    (!state.mediaDeviceId || device.device_id === state.mediaDeviceId));
+  if (mediaDevice) {
+    state.mediaDeviceId = mediaDevice.device_id;
+    const library = await api(`/api/devices/${encodeURIComponent(mediaDevice.device_id)}/media-library`);
+    state.mediaLibrary = library.items;
+  } else {
+    state.mediaLibrary = [];
+  }
+  renderMediaLibrary();
   updateDiagram(me);
   updateArrival(me);
 }
@@ -1116,6 +1156,78 @@ $("#devices").addEventListener("click", async (event) => {
     alert(error.message);
   } finally {
     button.disabled = false;
+  }
+});
+
+$("#media-device").addEventListener("change", async (event) => {
+  state.mediaDeviceId = event.target.value;
+  await refresh().catch((error) => alert(error.message));
+});
+
+$("#media-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("#media-error").textContent = "";
+  $("#media-feedback").textContent = "";
+  try {
+    const deviceId = $("#media-device").value;
+    const data = await api(`/api/devices/${encodeURIComponent(deviceId)}/media-library`, {
+      method: "POST",
+      body: { title: $("#media-name").value, source_url: $("#media-url").value },
+    });
+    $("#media-name").value = "";
+    $("#media-url").value = "";
+    $("#media-feedback").textContent = data.item.playable
+      ? `Cadastrado: peça ao seu Muse para tocar “${data.item.title}” na TV.`
+      : `Cadastrado como YouTube: “${data.item.title}” ainda não toca até existir receiver Cast customizado registrado.`;
+    await refresh();
+  } catch (error) {
+    $("#media-error").textContent = error.message;
+  }
+});
+
+$("#media-library").addEventListener("click", async (event) => {
+  const play = event.target.closest("button[data-media-play]");
+  const remove = event.target.closest("button[data-media-remove]");
+  if (!play && !remove) return;
+  const button = play || remove;
+  button.disabled = true;
+  try {
+    const deviceId = state.mediaDeviceId;
+    if (play) {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+        method: "POST",
+        body: {
+          command: "device.media", target: "sala-de-estar",
+          action: "play", media: play.dataset.mediaPlay,
+        },
+      });
+    } else {
+      if (!confirm("Remover este conteúdo da biblioteca?")) return;
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/media-library/${encodeURIComponent(remove.dataset.mediaRemove)}/remove`, {
+        method: "POST", body: {},
+      });
+    }
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#media-stop").addEventListener("click", async (event) => {
+  if (!state.mediaDeviceId) return;
+  event.target.disabled = true;
+  try {
+    await api(`/api/devices/${encodeURIComponent(state.mediaDeviceId)}/commands`, {
+      method: "POST",
+      body: { command: "device.media", target: "sala-de-estar", action: "stop" },
+    });
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    event.target.disabled = false;
   }
 });
 

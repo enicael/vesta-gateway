@@ -117,6 +117,29 @@ CREATE TABLE IF NOT EXISTS muse_credentials (
 
 CREATE INDEX IF NOT EXISTS idx_muse_credentials_owner
     ON muse_credentials(owner_id, created_at DESC);
+
+-- Biblioteca de mídia do dono. A URL cadastrada fica só no servidor e
+-- no envelope para a Vesta daquela casa; lista/descoberta/histórico
+-- mostram nome, slug, tipo e estado, nunca a URL.
+CREATE TABLE IF NOT EXISTS media_library (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    device_pk INTEGER NOT NULL REFERENCES devices(id),
+    device_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('video', 'audio', 'youtube')),
+    source_url TEXT NOT NULL,
+    content_type TEXT,
+    youtube_video_id TEXT,
+    state TEXT NOT NULL CHECK (state IN ('ready', 'requires_custom_receiver')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(device_pk, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_library_device
+    ON media_library(device_pk, title);
 """
 
 

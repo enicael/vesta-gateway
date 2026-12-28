@@ -253,8 +253,9 @@ exportação do log completo sem vazar endereço,
 acordar/navegar no Fire TV Stick com alvo e ação fechados, abrir
 aplicativo com tabela fechada e o limite honesto de não confirmação
 pelo Fire OS, estados de integração Amazon/Google sem promessa, tocar/parar
-no Chromecast com ação obrigatória, mídia da tabela fechada e
-confirmação de reprodução/parada, acordar o Xbox só com alvo e ação
+no Chromecast com ação obrigatória, mídia da tabela fechada e da
+biblioteca do dono pelo nome/slug, limite do YouTube sem receiver
+registrado e confirmação de reprodução/parada, acordar o Xbox só com alvo e ação
 fechados e os motivos honestos de Live ID não aprendido e de acordar
 não confirmado, vínculo do Muse com código de uso único e credencial
 guardada só como hash, escopo e revogação valendo na hora, comandos
@@ -316,3 +317,25 @@ pública (`GET /v1`, campo `integrations`) e na descoberta autenticada.
   certificação Works with Google Home. Home APIs/Home MCP/Matter também
   exigem conta, aprovação ou certificação CSA+Google. Primeiro passo é
   decisão do dono de abrir projeto de desenvolvimento.
+
+## Biblioteca de mídia e YouTube
+
+O dono cadastra no portal, seção **Biblioteca de mídia**, vídeo/música
+com nome amigável e endereço HTTPS direto (MP4/WebM ou
+MP3/M4A/AAC/OGG/WAV/FLAC). O Muse lista
+`GET /v1/homes/<casa>/media-library` dentro do escopo `device.media` e
+toca pelo nome/slug (`media: "lib:<slug>"`), nunca por URL livre; a URL
+cadastrada não volta em lista, descoberta, histórico ou exportação e só
+vai no envelope tipado para a Vesta daquela casa. Parar é
+`action: "stop"` sem mídia. Sucesso só com `PLAYING` confirmado pelo
+Chromecast; o item direto depende do firmware novo aceitar
+`params.media_item` e ser provado na casa — firmware antigo recusa a
+chave nova de forma honesta.
+
+Link do YouTube pode ficar cadastrado, mas aparece como
+`requires_custom_receiver` e o play é recusado sem executar: não há
+fatia oficial sem receiver Cast customizado registrado (application
+ID), player incorporado e políticas/credenciais do YouTube. Nada de
+baixar, extrair stream, imitar aplicativo ou guardar senha/cookie.
+Detalhes, fontes e contrato do firmware em
+`docs/biblioteca-midia-youtube.md`.

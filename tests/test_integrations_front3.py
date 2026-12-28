@@ -49,7 +49,7 @@ class IntegrationStatusTests(unittest.TestCase):
         by_id = {item["id"]: item for item in integration_status()}
         self.assertEqual(
             set(by_id),
-            {"amazon-fire-tv", "amazon-echo-dot", "google-chromecast-cast", "google-home"},
+            {"amazon-fire-tv", "amazon-echo-dot", "google-chromecast-cast", "youtube-chromecast", "google-home"},
         )
         self.assertEqual(by_id["amazon-fire-tv"]["state"], "local_proven_with_limit")
         self.assertIn("unverified", by_id["amazon-fire-tv"]["limit"])
@@ -63,6 +63,11 @@ class IntegrationStatusTests(unittest.TestCase):
             "not_implemented_requires_account_and_certification",
         )
         self.assertEqual(by_id["google-home"]["proven"], [])
+        self.assertEqual(
+            by_id["youtube-chromecast"]["state"],
+            "not_implemented_requires_cast_registration",
+        )
+        self.assertEqual(by_id["youtube-chromecast"]["proven"], [])
         blob = json.dumps(by_id, ensure_ascii=False).lower()
         for forbidden in ["senha amazon guardada", "cookie guardado", "comandar o echo livremente funciona"]:
             self.assertNotIn(forbidden, blob)

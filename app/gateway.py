@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 import unicodedata
+from urllib.parse import parse_qs, urlparse
 from typing import Any, Protocol
 
 from .config import Config
@@ -101,6 +102,29 @@ MEDIA_ITEMS = {
     "demo-short",
     "demo-audio",
 }
+# Biblioteca de mídia do dono: o conteúdo nasce cadastrado no portal,
+# nunca como URL livre vinda do Muse. Para o Muse, o item é só nome
+# amigável + slug fechado (lib:<slug>); a URL cadastrada pelo dono só
+# sai do gateway dentro do envelope para a Vesta daquela casa, e nunca
+# volta em lista, descoberta, histórico ou exportação.
+LIBRARY_MEDIA_RE = re.compile(r"^lib:([a-z0-9][a-z0-9-]{0,63})$")
+MEDIA_LIBRARY_KINDS = {"video", "audio", "youtube"}
+MEDIA_LIBRARY_CONTENT_TYPES = {
+    ".mp4": ("video", "video/mp4"),
+    ".m4v": ("video", "video/mp4"),
+    ".webm": ("video", "video/webm"),
+    ".mp3": ("audio", "audio/mpeg"),
+    ".m4a": ("audio", "audio/mp4"),
+    ".aac": ("audio", "audio/aac"),
+    ".ogg": ("audio", "audio/ogg"),
+    ".wav": ("audio", "audio/wav"),
+    ".flac": ("audio", "audio/flac"),
+}
+YOUTUBE_HOSTS = {
+    "youtube.com", "www.youtube.com", "m.youtube.com",
+    "music.youtube.com", "youtu.be", "www.youtu.be",
+}
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 MEDIA_COMMANDS = {"device.media"}
 COMMAND_ACTIONS = {
     "device.wake": FIRE_TV_ACTIONS,
@@ -156,6 +180,9 @@ KNOWN_DEVICE_ACTION_REASONS = {
     "cast_timeout",
     "cast_not_found",
     "cast_unreachable",
+    "cast_load_failed",
+    "media_library_item_not_found",
+    "youtube_requires_custom_receiver",
     "xbox_live_id_not_learned",
     "xbox_wake_not_confirmed",
     "duplicate_after_ambiguous_interruption",
@@ -623,9 +650,17 @@ def normalize_media(command: str, action: str | None, media: Any) -> str | None:
         raise GatewayError(
             422, "unknown_media", "midia so acompanha a acao play"
         )
-    if not isinstance(media, str) or media not in MEDIA_ITEMS:
+    if not isinstance(media, str):
         raise GatewayError(422, "unknown_media", "midia fora da lista fechada")
-    return media
+    media = media.strip()
+    if media in MEDIA_ITEMS or LIBRARY_MEDIA_RE.fullmatch(media):
+        return media
+    # Nome amigável cadastrado pelo dono também é pedido válido; ele é
+    # resolvido contra a biblioteca da casa em create_command e vira
+    # lib:<slug> canônico. URL livre continua recusada aqui.
+    if 1 <= len(media) <= 80 and "://" not in media and not media.lower().startswith(("http:", "https:", "www.")):
+        return media
+    raise GatewayError(422, "unknown_media", "midia fora da lista fechada")
 
 
 def clean_device_action_reason(reason: Any) -> str | None:
@@ -673,7 +708,7 @@ def clean_device_action_data(
         data["action"] = action
     if app in FIRE_TV_APPS:
         data["app"] = app
-    if media in MEDIA_ITEMS:
+    if media in MEDIA_ITEMS or (isinstance(media, str) and LIBRARY_MEDIA_RE.fullmatch(media)):
         data["media"] = media
     if isinstance(raw_data, dict):
         if isinstance(raw_data.get("state_confirmed"), bool):
@@ -715,8 +750,9 @@ def build_envelope(
     action: str | None = None,
     app: str | None = None,
     media: str | None = None,
+    media_item: dict | None = None,
 ) -> dict[str, Any]:
-    """Envelope exato aceito pelo firmware (Etapas 2 a 6 e acordar o Xbox)."""
+    """Envelope do firmware; biblioteca leva item tipado resolvido no gateway."""
     issued = now_epoch() if now is None else now
     resolved_target = target or DEFAULT_TARGETS.get(command, "self")
     normalized_action = normalize_action(command, action, resolved_target)
@@ -730,6 +766,17 @@ def build_envelope(
         params = {"action": normalized_action}
         if normalized_media:
             params["media"] = normalized_media
+        if media_item is not None:
+            # Contrato novo da biblioteca: só item já cadastrado pelo dono
+            # e resolvido pelo gateway. Firmware antigo recusa chave nova
+            # de forma honesta; firmware novo valida de novo antes do LOAD.
+            params["media_item"] = {
+                "id": media_item["slug"],
+                "title": media_item["title"],
+                "kind": media_item["kind"],
+                "content_url": media_item["source_url"],
+                "content_type": media_item["content_type"],
+            }
     else:
         params = {}
     return {
@@ -829,7 +876,7 @@ COMMAND_DESCRIPTIONS = {
     "device.wake": "Acordar e navegar no Fire TV Stick, ou só acordar o Xbox Series S.",
     "device.power.on": "Só acordar: Fire TV Stick ou Xbox Series S, sem navegação.",
     "device.app.open": "Tentar abrir um aplicativo da lista fechada no Fire TV Stick; o Fire OS pode redirecionar para a tela inicial e o resultado honesto é unverified.",
-    "device.media": "Tocar ou parar uma mídia da lista fechada no Chromecast da sala.",
+    "device.media": "Tocar ou parar, no Chromecast da sala, uma mídia de demonstração ou um item da biblioteca cadastrada pelo dono, pedido pelo nome/slug.",
 }
 
 
@@ -923,7 +970,18 @@ def command_catalog(
             entry["apps"] = sorted(FIRE_TV_APPS)
         if command in MEDIA_COMMANDS:
             entry["media_items"] = sorted(MEDIA_ITEMS)
-            entry["media_rule"] = "media é opcional e só acompanha action=play; com stop, não envie media."
+            entry["media_library"] = {
+                "list_path": f"/v1/homes/{home}/media-library",
+                "play_media_format": "lib:<slug>",
+                "rule": (
+                    "Liste a biblioteca autenticada e toque pelo slug/nome "
+                    "cadastrado pelo dono. Nunca envie URL: campo url é "
+                    "recusado. Item YouTube cadastrado aparece como "
+                    "requires_custom_receiver e não toca até existir "
+                    "receiver Cast customizado registrado."
+                ),
+            }
+            entry["media_rule"] = "media é opcional e só acompanha action=play; com stop, não envie media. Use demo-* ou lib:<slug> da biblioteca."
         catalog.append(entry)
     return catalog
 
@@ -938,6 +996,7 @@ def _api_paths(home: str = API_HOME_PLACEHOLDER) -> dict:
         "homes_path": "/v1/homes",
         "devices_path": f"/v1/homes/{home}/devices",
         "commands_path": f"/v1/homes/{home}/commands",
+        "media_library_path": f"/v1/homes/{home}/media-library",
         "command_path": "/v1/commands/<command_id>",
     }
 
@@ -995,13 +1054,41 @@ def integration_status() -> list[dict]:
             "state": "local_proven_with_limit",
             "proven": [
                 "tocar áudio de demonstração e parar, confirmados pelo aparelho em 27/12/2026",
+                "biblioteca do dono no gateway: cadastrar/listar/remover e pedir pelo nome/slug, sem URL livre do Muse",
             ],
             "limit": (
-                "Só mídias da lista fechada; vídeo de demonstração retornou "
-                "unverified/load_failed. Sem URL livre e sem conteúdo arbitrário."
+                "Vídeo de demonstração retornou unverified/load_failed em "
+                "27/12/2026. Item direto da biblioteca (MP4/WebM/áudio HTTPS "
+                "cadastrado pelo dono) depende do firmware novo aceitar o "
+                "item tipado e confirmar PLAYING na casa; até essa prova, "
+                "não prometa que já tocou. Sem URL livre do Muse."
             ),
-            "requires": "Chromecast na rede da casa; nenhuma conta Google guardada",
-            "next_step": "conteúdo real é etapa futura separada",
+            "requires": "Chromecast na rede da casa; firmware com item tipado da biblioteca; nenhuma conta Google guardada",
+            "next_step": "gravar firmware da biblioteca e provar vídeo/música diretos e stop na casa",
+        },
+        {
+            "id": "youtube-chromecast",
+            "name": "YouTube no Chromecast",
+            "state": "not_implemented_requires_cast_registration",
+            "proven": [],
+            "limit": (
+                "Não há fatia oficial sem registro para a Vesta tocar um "
+                "vídeo do YouTube no Chromecast: o Default Media Receiver "
+                "toca mídia direta, não página/player do YouTube; baixar ou "
+                "extrair stream viola os termos. O caminho oficial é "
+                "receiver Cast customizado com player incorporado do "
+                "YouTube, registrado no Google Cast SDK Developer Console "
+                "para receber application ID, hospedado em HTTPS e com o "
+                "aparelho de teste registrado antes de publicar. Também "
+                "valem as políticas do player incorporado (identidade/"
+                "Referer, autoplay/scripted playback e checagem Made for "
+                "Kids via YouTube Data API, que exige credenciais). Item "
+                "YouTube pode ficar cadastrado na biblioteca, mas aparece "
+                "como requires_custom_receiver e o play é recusado sem "
+                "executar nada."
+            ),
+            "requires": "conta Google/Cast Developer Console + receiver customizado HTTPS + application ID + aparelho registrado + credenciais YouTube Data API para checagens exigidas",
+            "next_step": "decisão do dono: registrar receiver Cast customizado ou manter YouTube fora",
         },
         {
             "id": "google-home",
@@ -1084,6 +1171,10 @@ def _presentation_document(catalog: list[dict]) -> str:
         "- GET /v1/homes — a casa que a credencial alcança (só a dela).",
         "- GET /v1/homes/<vesta-xxxxxx>/devices — aparelhos reportados pela",
         "  Vesta, só nome, tipo, estado e confiança; endereço da casa nunca sai.",
+        "- GET /v1/homes/<vesta-xxxxxx>/media-library — biblioteca de mídia",
+        "  cadastrada pelo dono (nome, slug, tipo e estado; nunca a URL).",
+        "  Exige device.media no escopo. Para tocar, use device.media com",
+        "  action=play e media=lib:<slug>; parar é action=stop sem media.",
         "- POST /v1/homes/<vesta-xxxxxx>/commands?wait=15 — envia um comando",
         "  fechado e espera até 15 s pela confirmação (wait aceita 0 a 20).",
         "- GET /v1/commands/<command_id>?wait=15 — consulta/espera o desfecho",
@@ -1121,7 +1212,9 @@ def _presentation_document(catalog: list[dict]) -> str:
         if "apps" in entry:
             lines.append(f"- Aplicativos (app, obrigatório): {', '.join(entry['apps'])}")
         if "media_items" in entry:
-            lines.append(f"- Mídias (media, opcional só com play): {', '.join(entry['media_items'])}")
+            lines.append(f"- Mídias de demonstração (media, opcional só com play): {', '.join(entry['media_items'])}")
+            lines.append("- Biblioteca do dono: liste GET /v1/homes/<casa>/media-library e toque com media=lib:<slug> (ou o nome cadastrado). Nunca envie URL.")
+            lines.append("- YouTube cadastrado aparece como requires_custom_receiver: não toca até receiver Cast customizado registrado; diga o limite, não invente sucesso.")
         lines.append(
             "- Campos obrigatórios: " + ", ".join(entry["required_fields"])
             + " · opcionais: " + ", ".join(entry["optional_fields"])
@@ -1168,9 +1261,13 @@ def _presentation_document(catalog: list[dict]) -> str:
         "- Echo Dot: fechado para comando direto. Não existe API oficial",
         "  para comandar livremente o Echo do cliente; skill/rotina é",
         "  caminho estreito futuro, ainda não implementado.",
-        "- Chromecast: tocar/parar mídia fechada local provado para áudio;",
-        "  sem URL livre. Google Home: não implementado; exige conta,",
-        "  OAuth/fulfillment e certificação. Não prometa Google Home.",
+        "- Chromecast: tocar/parar áudio de demonstração provado; biblioteca",
+        "  do dono é pedida pelo nome/slug, sem URL livre do Muse. Item",
+        "  direto só é confirmado com PLAYING do aparelho.",
+        "- YouTube: não toca hoje. Exige receiver Cast customizado registrado",
+        "  (application ID) com player incorporado e políticas do YouTube.",
+        "- Google Home: não implementado; exige conta, OAuth/fulfillment e",
+        "  certificação. Não prometa Google Home.",
         "",
         "## Regras que não mudam",
         "",
@@ -1253,6 +1350,8 @@ def public_api_presentation() -> dict:
              "description": "A casa que a credencial alcança."},
             {"method": "GET", "path": "/v1/homes/<vesta-xxxxxx>/devices", "auth": True,
              "description": "Aparelhos reportados limpos, sem endereço da casa."},
+            {"method": "GET", "path": "/v1/homes/<vesta-xxxxxx>/media-library", "auth": True,
+             "description": "Biblioteca cadastrada pelo dono: nome, slug, tipo e estado, nunca URL. Exige device.media no escopo."},
             {"method": "POST", "path": "/v1/homes/<vesta-xxxxxx>/commands?wait=15", "auth": True,
              "description": "Envia um comando fechado e espera a confirmação (wait de 0 a 20 s)."},
             {"method": "GET", "path": "/v1/commands/<command_id>?wait=15", "auth": True,
@@ -1317,6 +1416,84 @@ def _scope_summary(scope: dict, home: str) -> dict:
         ),
     }
 
+
+
+
+def _media_slug(title: str) -> str:
+    folded = _fold_name(title).replace(" ", "-")
+    slug = re.sub(r"[^a-z0-9-]", "", folded).strip("-")[:64].strip("-")
+    return slug or "midia"
+
+
+def _youtube_video_id(parsed) -> str | None:
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        return None
+    candidate = ""
+    if host.endswith("youtu.be"):
+        candidate = parsed.path.strip("/").split("/")[0]
+    elif parsed.path == "/watch":
+        candidate = (parse_qs(parsed.query).get("v") or [""])[0]
+    elif parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
+        candidate = parsed.path.split("/")[2] if len(parsed.path.split("/")) > 2 else ""
+    return candidate if YOUTUBE_VIDEO_ID_RE.fullmatch(candidate or "") else None
+
+
+def validate_media_library_source(title: Any, source_url: Any) -> dict:
+    """Cadastro do dono: mídia direta HTTPS ou YouTube marcado honesto.
+
+    Recusa credencial embutida, host local/privado literal, porta fora
+    do padrão e extensão fora dos contêineres Cast aceitos aqui. Não
+    baixa nada nem resolve DNS: quem busca é o Chromecast, e só depois
+    do firmware novo confirmar PLAYING é que vira sucesso.
+    """
+    clean_title = sanitize(str(title or "")).strip()
+    clean_title = "".join(ch for ch in clean_title if ch.isprintable())
+    clean_title = " ".join(clean_title.split())
+    if not (1 <= len(clean_title) <= 80):
+        raise GatewayError(422, "invalid_media_title", "nome da midia invalido")
+    raw_url = str(source_url or "").strip()
+    if not raw_url or len(raw_url) > 2048 or any(ch.isspace() for ch in raw_url):
+        raise GatewayError(422, "invalid_media_url", "endereco da midia invalido")
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        raise GatewayError(422, "invalid_media_url", "endereco da midia invalido")
+    if (
+        parsed.scheme != "https" or not host or parsed.username or parsed.password
+        or port not in (None, 443) or host in {"localhost"}
+        or host.endswith(".local") or IPV4_RE.fullmatch(host)
+        or ":" in host
+    ):
+        raise GatewayError(
+            422, "invalid_media_url",
+            "use endereco https publico, sem senha embutida e sem endereco da casa",
+        )
+    video_id = _youtube_video_id(parsed)
+    if host in YOUTUBE_HOSTS:
+        if not video_id:
+            raise GatewayError(422, "invalid_youtube_url", "link do YouTube sem video reconhecido")
+        return {
+            "title": clean_title, "kind": "youtube",
+            "source_url": f"https://www.youtube.com/watch?v={video_id}",
+            "content_type": None, "youtube_video_id": video_id,
+            "state": "requires_custom_receiver",
+        }
+    suffix = "." + parsed.path.rsplit(".", 1)[-1].lower() if "." in parsed.path.rsplit("/", 1)[-1] else ""
+    mapped = MEDIA_LIBRARY_CONTENT_TYPES.get(suffix)
+    if mapped is None:
+        raise GatewayError(
+            422, "unsupported_media_type",
+            "formato nao aceito: video mp4/webm ou audio mp3/m4a/aac/ogg/wav/flac, ou link do YouTube",
+        )
+    kind, content_type = mapped
+    return {
+        "title": clean_title, "kind": kind, "source_url": raw_url,
+        "content_type": content_type, "youtube_video_id": None,
+        "state": "ready",
+    }
 
 
 class GatewayService:
@@ -1479,6 +1656,151 @@ class GatewayService:
             "revoked_at": row["revoked_at"],
         }
 
+
+    # -- Biblioteca de mídia do dono ------------------------------------
+    def _media_item_to_dict(self, row) -> dict:
+        return {
+            "id": row["id"],
+            "slug": row["slug"],
+            "media": f"lib:{row['slug']}",
+            "title": sanitize(row["title"])[:80],
+            "kind": row["kind"],
+            "state": row["state"],
+            "playable": row["state"] == "ready",
+            "content_type": row["content_type"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_media_library(self, owner_id: int, device_id: str) -> dict:
+        device = self._device_row(owner_id, device_id)
+        rows = self.db.query_all(
+            "SELECT * FROM media_library WHERE owner_id = ? AND device_pk = ? ORDER BY title, id",
+            (owner_id, device["id"]),
+        )
+        return {
+            "device_id": device_id,
+            "items": [self._media_item_to_dict(row) for row in rows],
+            "note": (
+                "Toque pelo nome/slug com device.media action=play e "
+                "media=lib:<slug>. A URL cadastrada nunca aparece aqui. "
+                "YouTube fica requires_custom_receiver até receiver "
+                "Cast customizado registrado."
+            ),
+        }
+
+    def add_media_library_item(
+        self, owner_id: int, device_id: str, title: Any, source_url: Any
+    ) -> dict:
+        device = self._device_row(owner_id, device_id)
+        if device["binding_status"] != "active":
+            raise GatewayError(409, "device_revoked", "unidade revogada no gateway")
+        validated = validate_media_library_source(title, source_url)
+        base_slug = _media_slug(validated["title"])
+        slug = base_slug
+        suffix = 2
+        while self.db.query_one(
+            "SELECT id FROM media_library WHERE device_pk = ? AND slug = ?",
+            (device["id"], slug),
+        ) is not None:
+            tail = f"-{suffix}"
+            slug = base_slug[: 64 - len(tail)].rstrip("-") + tail
+            suffix += 1
+        now = now_epoch()
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO media_library(
+                    owner_id, device_pk, device_id, slug, title, kind,
+                    source_url, content_type, youtube_video_id, state,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    owner_id, device["id"], device_id, slug,
+                    validated["title"], validated["kind"],
+                    validated["source_url"], validated["content_type"],
+                    validated["youtube_video_id"], validated["state"],
+                    now, now,
+                ),
+            )
+            item_id = cursor.lastrowid
+        row = self.db.query_one("SELECT * FROM media_library WHERE id = ?", (item_id,))
+        return self._media_item_to_dict(row)
+
+    def remove_media_library_item(
+        self, owner_id: int, device_id: str, item_id: Any
+    ) -> dict:
+        device = self._device_row(owner_id, device_id)
+        try:
+            parsed_id = int(item_id)
+        except (TypeError, ValueError):
+            raise GatewayError(404, "media_library_item_not_found", "item nao encontrado")
+        row = self.db.query_one(
+            "SELECT * FROM media_library WHERE owner_id = ? AND device_pk = ? AND id = ?",
+            (owner_id, device["id"], parsed_id),
+        )
+        if row is None:
+            raise GatewayError(404, "media_library_item_not_found", "item nao encontrado")
+        item = self._media_item_to_dict(row)
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM media_library WHERE id = ?", (parsed_id,))
+        return {"removed": item}
+
+    def _resolve_library_media(self, owner_id: int, device, media: str | None):
+        """Resolve lib:<slug> ou nome cadastrado; devolve (canônico, item).
+
+        Nome amigável é aceito porque o dono pede pelo nome no WhatsApp;
+        a comparação é dobrada (sem acento/caixa) e ambiguidade recusa.
+        YouTube recusa sem publicar: sem receiver customizado registrado
+        não há caminho oficial, e sucesso inventado não entra.
+        """
+        if not media or media in MEDIA_ITEMS:
+            return media, None
+        rows = self.db.query_all(
+            "SELECT * FROM media_library WHERE owner_id = ? AND device_pk = ?",
+            (owner_id, device["id"]),
+        )
+        match = LIBRARY_MEDIA_RE.fullmatch(media)
+        if match:
+            candidates = [row for row in rows if row["slug"] == match.group(1)]
+        else:
+            wanted = _fold_name(media)
+            candidates = [
+                row for row in rows
+                if _fold_name(row["title"]) == wanted or row["slug"] == _media_slug(media)
+            ]
+        if len(candidates) != 1:
+            raise GatewayError(
+                422, "unknown_media",
+                "midia nao encontrada na biblioteca desta casa; liste a biblioteca e use lib:<slug>",
+            )
+        row = candidates[0]
+        if row["state"] != "ready" or row["kind"] == "youtube":
+            raise GatewayError(
+                422, "youtube_requires_custom_receiver",
+                "YouTube ainda nao toca: exige receiver Cast customizado registrado; nada foi executado",
+            )
+        item = {
+            "slug": row["slug"], "title": sanitize(row["title"])[:80],
+            "kind": row["kind"], "source_url": row["source_url"],
+            "content_type": row["content_type"],
+        }
+        return f"lib:{row['slug']}", item
+
+    def api_media_library(self, credential: dict, device_id: str) -> dict:
+        if device_id != credential["device_id"]:
+            raise GatewayError(403, "out_of_scope", "credencial nao alcanca esta casa")
+        scope = credential["scope"]
+        if "device.media" not in scope["commands"] or (
+            scope["targets"] is not None and "sala-de-estar" not in scope["targets"]
+        ):
+            raise GatewayError(
+                403, "out_of_scope",
+                "biblioteca exige device.media no escopo da credencial",
+            )
+        return self.list_media_library(credential["owner_id"], device_id)
+
     def create_command(
         self,
         owner_id: int,
@@ -1514,6 +1836,11 @@ class GatewayService:
         device = self._device_row(owner_id, device_id)
         if device["binding_status"] != "active":
             raise GatewayError(409, "device_revoked", "unidade revogada no gateway")
+        media_item = None
+        if command in MEDIA_COMMANDS and normalized_action == "play" and normalized_media:
+            normalized_media, media_item = self._resolve_library_media(
+                owner_id, device, normalized_media
+            )
 
         # Idempotência da API: repetir a chamada com a mesma chave, na
         # mesma credencial, devolve o comando que já existe — nunca
@@ -1559,6 +1886,7 @@ class GatewayService:
             action=normalized_action,
             app=normalized_app,
             media=normalized_media,
+            media_item=media_item,
         )
         command_id = envelope["command_id"]
 
@@ -1698,8 +2026,18 @@ class GatewayService:
         if app not in FIRE_TV_APPS:
             app = None
         media = row["media"] if "media" in row.keys() else None
-        if media not in MEDIA_ITEMS:
+        if media not in MEDIA_ITEMS and not (
+            isinstance(media, str) and LIBRARY_MEDIA_RE.fullmatch(media)
+        ):
             media = None
+        media_title = None
+        if isinstance(media, str) and LIBRARY_MEDIA_RE.fullmatch(media):
+            library_row = self.db.query_one(
+                "SELECT title FROM media_library WHERE device_pk = ? AND slug = ?",
+                (row["device_pk"], LIBRARY_MEDIA_RE.fullmatch(media).group(1)),
+            )
+            if library_row is not None:
+                media_title = sanitize(library_row["title"])[:80]
         reason = row["reason"]
         if row["command"] in DEVICE_ACTION_COMMANDS:
             reason = clean_device_action_reason(reason)
@@ -1754,6 +2092,7 @@ class GatewayService:
             "action": action,
             "app": app,
             "media": media,
+            "media_title": media_title,
             "status": row["status"],
             # Os três estados honestos da API do Muse, sem inventar
             # sucesso: confirmado só com success da placa; duplicado e
@@ -2355,6 +2694,21 @@ class GatewayService:
         catalog = command_catalog(
             scope["commands"], scope["targets"], credential["device_id"]
         )
+        media_library = None
+        if "device.media" in scope["commands"] and (
+            scope["targets"] is None or "sala-de-estar" in scope["targets"]
+        ):
+            media_library = self.list_media_library(
+                credential["owner_id"], credential["device_id"]
+            )
+            playable = [
+                item for item in media_library["items"] if item["playable"]
+            ]
+            if playable:
+                for entry in catalog:
+                    if entry["command"] == "device.media":
+                        entry["example_request"]["body"]["media"] = playable[0]["media"]
+                        entry["media_library_items"] = media_library["items"]
         return {
             "credential_id": credential["credential_id"],
             "label": credential["label"],
@@ -2371,6 +2725,7 @@ class GatewayService:
             "discovery_path": API_DISCOVERY_PATH,
             "paths": _api_paths(credential["device_id"]),
             "commands": catalog,
+            "media_library": media_library,
             "examples": [entry["example_request"] for entry in catalog],
             "outcomes": public_api_presentation()["outcomes"],
             "integrations": integration_status(),
