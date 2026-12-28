@@ -181,6 +181,16 @@ KNOWN_DEVICE_ACTION_REASONS = {
     "cast_not_found",
     "cast_unreachable",
     "cast_load_failed",
+    "media_load_failed",
+    "receiver_launch_failed",
+    "chromecast_unreachable",
+    "chromecast_error",
+    "invalid_media_item",
+    "unsupported_source_kind",
+    "unsupported_catalog_id",
+    "media_type_mismatch",
+    "unexpected_params",
+    "execution_timeout",
     "media_library_item_not_found",
     "youtube_requires_custom_receiver",
     "xbox_live_id_not_learned",
@@ -752,7 +762,14 @@ def build_envelope(
     media: str | None = None,
     media_item: dict | None = None,
 ) -> dict[str, Any]:
-    """Envelope do firmware; biblioteca leva item tipado resolvido no gateway."""
+    """Envelope do firmware; biblioteca leva item owner_library resolvido.
+
+    A placa corrigida aceita, em device.media play, params.item com
+    source_kind owner_library (item_id, title, media_type, media_url
+    HTTPS pública segura, mime_type coerente e stream_type opcional),
+    ou params.media com o catálogo de demonstração. Item da biblioteca
+    nunca vai como media/media_item: é params.item, sem chave extra.
+    """
     issued = now_epoch() if now is None else now
     resolved_target = target or DEFAULT_TARGETS.get(command, "self")
     normalized_action = normalize_action(command, action, resolved_target)
@@ -764,19 +781,38 @@ def build_envelope(
         # device.media: ação obrigatória e mídia opcional só com play,
         # nenhuma outra chave — o firmware recusa chave fora do contrato.
         params = {"action": normalized_action}
-        if normalized_media:
-            params["media"] = normalized_media
         if media_item is not None:
-            # Contrato novo da biblioteca: só item já cadastrado pelo dono
-            # e resolvido pelo gateway. Firmware antigo recusa chave nova
-            # de forma honesta; firmware novo valida de novo antes do LOAD.
-            params["media_item"] = {
-                "id": media_item["slug"],
-                "title": media_item["title"],
-                "kind": media_item["kind"],
-                "content_url": media_item["source_url"],
-                "content_type": media_item["content_type"],
+            if normalized_action != "play":
+                raise GatewayError(
+                    422, "unknown_media", "item da biblioteca so acompanha play"
+                )
+            # Só item já cadastrado pelo dono e resolvido pelo gateway,
+            # revalidado aqui com as mesmas travas do cadastro. A placa
+            # valida de novo (esquema, credencial, host/DNS privado)
+            # antes do LOAD; URL livre do Muse nunca chega aqui.
+            validated = validate_media_library_source(
+                media_item["title"], media_item["source_url"]
+            )
+            if (
+                validated["kind"] != media_item["kind"]
+                or validated["kind"] not in {"audio", "video"}
+                or validated["content_type"] != media_item["content_type"]
+            ):
+                raise GatewayError(
+                    422, "invalid_media_library_item",
+                    "item da biblioteca invalido; nada foi executado",
+                )
+            params["item"] = {
+                "item_id": media_item["slug"],
+                "title": validated["title"][:64],
+                "media_type": validated["kind"],
+                "source_kind": "owner_library",
+                "media_url": validated["source_url"],
+                "mime_type": validated["content_type"],
+                "stream_type": "buffered",
             }
+        elif normalized_media:
+            params["media"] = normalized_media
     else:
         params = {}
     return {
@@ -975,10 +1011,12 @@ def command_catalog(
                 "play_media_format": "lib:<slug>",
                 "rule": (
                     "Liste a biblioteca autenticada e toque pelo slug/nome "
-                    "cadastrado pelo dono. Nunca envie URL: campo url é "
-                    "recusado. Item YouTube cadastrado aparece como "
-                    "requires_custom_receiver e não toca até existir "
-                    "receiver Cast customizado registrado."
+                    "cadastrado pelo dono: item direto cadastrado toca no "
+                    "Chromecast, com sucesso só quando ele confirmar "
+                    "reproduzindo. Nunca envie URL: campo url é recusado. "
+                    "Item YouTube cadastrado aparece como "
+                    "requires_custom_receiver e não toca: exige receiver "
+                    "Cast customizado registrado."
                 ),
             }
             entry["media_rule"] = "media é opcional e só acompanha action=play; com stop, não envie media. Use demo-* ou lib:<slug> da biblioteca."
@@ -1054,17 +1092,19 @@ def integration_status() -> list[dict]:
             "state": "local_proven_with_limit",
             "proven": [
                 "tocar áudio de demonstração e parar, confirmados pelo aparelho em 27/12/2026",
-                "biblioteca do dono no gateway: cadastrar/listar/remover e pedir pelo nome/slug, sem URL livre do Muse",
+                "biblioteca do dono: item direto cadastrado (MP4/WebM/áudio HTTPS) toca no Chromecast pedindo pelo nome/slug, sem URL livre do Muse; sucesso só com o aparelho confirmando reproduzindo",
             ],
             "limit": (
                 "Vídeo de demonstração retornou unverified/load_failed em "
-                "27/12/2026. Item direto da biblioteca (MP4/WebM/áudio HTTPS "
-                "cadastrado pelo dono) depende do firmware novo aceitar o "
-                "item tipado e confirmar PLAYING na casa; até essa prova, "
-                "não prometa que já tocou. Sem URL livre do Muse."
+                "27/12/2026. Item da biblioteca só toca se o endereço "
+                "cadastrado estiver acessível e o Chromecast confirmar "
+                "reproduzindo; sem confirmação, o resultado é não "
+                "verificado ou falhou, nunca sucesso inventado. Sem URL "
+                "livre do Muse. YouTube não toca: exige receiver Cast "
+                "customizado registrado."
             ),
-            "requires": "Chromecast na rede da casa; firmware com item tipado da biblioteca; nenhuma conta Google guardada",
-            "next_step": "gravar firmware da biblioteca e provar vídeo/música diretos e stop na casa",
+            "requires": "Chromecast na rede da casa; nenhuma conta Google guardada",
+            "next_step": "cadastrar item direto no portal e pedir pelo nome; YouTube só com receiver registrado",
         },
         {
             "id": "youtube-chromecast",
@@ -1173,8 +1213,10 @@ def _presentation_document(catalog: list[dict]) -> str:
         "  Vesta, só nome, tipo, estado e confiança; endereço da casa nunca sai.",
         "- GET /v1/homes/<vesta-xxxxxx>/media-library — biblioteca de mídia",
         "  cadastrada pelo dono (nome, slug, tipo e estado; nunca a URL).",
-        "  Exige device.media no escopo. Para tocar, use device.media com",
-        "  action=play e media=lib:<slug>; parar é action=stop sem media.",
+        "  Exige device.media no escopo. Item direto cadastrado toca:",
+        "  use device.media com action=play e media=lib:<slug> (ou o nome",
+        "  cadastrado); parar é action=stop sem media. YouTube cadastrado",
+        "  não toca: exige receiver Cast customizado registrado.",
         "- POST /v1/homes/<vesta-xxxxxx>/commands?wait=15 — envia um comando",
         "  fechado e espera até 15 s pela confirmação (wait aceita 0 a 20).",
         "- GET /v1/commands/<command_id>?wait=15 — consulta/espera o desfecho",
@@ -1213,7 +1255,7 @@ def _presentation_document(catalog: list[dict]) -> str:
             lines.append(f"- Aplicativos (app, obrigatório): {', '.join(entry['apps'])}")
         if "media_items" in entry:
             lines.append(f"- Mídias de demonstração (media, opcional só com play): {', '.join(entry['media_items'])}")
-            lines.append("- Biblioteca do dono: liste GET /v1/homes/<casa>/media-library e toque com media=lib:<slug> (ou o nome cadastrado). Nunca envie URL.")
+            lines.append("- Biblioteca do dono: liste GET /v1/homes/<casa>/media-library e toque item direto cadastrado com media=lib:<slug> (ou o nome cadastrado); sucesso só com o Chromecast confirmando reproduzindo. Nunca envie URL.")
             lines.append("- YouTube cadastrado aparece como requires_custom_receiver: não toca até receiver Cast customizado registrado; diga o limite, não invente sucesso.")
         lines.append(
             "- Campos obrigatórios: " + ", ".join(entry["required_fields"])
@@ -1444,8 +1486,9 @@ def validate_media_library_source(title: Any, source_url: Any) -> dict:
 
     Recusa credencial embutida, host local/privado literal, porta fora
     do padrão e extensão fora dos contêineres Cast aceitos aqui. Não
-    baixa nada nem resolve DNS: quem busca é o Chromecast, e só depois
-    do firmware novo confirmar PLAYING é que vira sucesso.
+    baixa nada nem resolve DNS: quem busca é o Chromecast (a placa
+    recusa DNS para endereço privado), e sucesso só com o aparelho
+    confirmando reproduzindo.
     """
     clean_title = sanitize(str(title or "")).strip()
     clean_title = "".join(ch for ch in clean_title if ch.isprintable())
@@ -1682,10 +1725,12 @@ class GatewayService:
             "device_id": device_id,
             "items": [self._media_item_to_dict(row) for row in rows],
             "note": (
-                "Toque pelo nome/slug com device.media action=play e "
-                "media=lib:<slug>. A URL cadastrada nunca aparece aqui. "
-                "YouTube fica requires_custom_receiver até receiver "
-                "Cast customizado registrado."
+                "Item direto cadastrado toca: peça pelo nome/slug com "
+                "device.media action=play e media=lib:<slug>; sucesso só "
+                "com o Chromecast confirmando reproduzindo. A URL "
+                "cadastrada nunca aparece aqui. YouTube não toca: fica "
+                "requires_custom_receiver e exige receiver Cast "
+                "customizado registrado."
             ),
         }
 
@@ -1781,10 +1826,29 @@ class GatewayService:
                 422, "youtube_requires_custom_receiver",
                 "YouTube ainda nao toca: exige receiver Cast customizado registrado; nada foi executado",
             )
+        # Revalida com as travas do cadastro antes de publicar: banco
+        # antigo ou editado à mão não vira URL livre para a placa.
+        try:
+            validated = validate_media_library_source(
+                row["title"], row["source_url"]
+            )
+        except GatewayError:
+            raise GatewayError(
+                422, "invalid_media_library_item",
+                "item da biblioteca invalido; nada foi executado",
+            )
+        if (
+            validated["kind"] != row["kind"]
+            or validated["content_type"] != row["content_type"]
+        ):
+            raise GatewayError(
+                422, "invalid_media_library_item",
+                "item da biblioteca invalido; nada foi executado",
+            )
         item = {
-            "slug": row["slug"], "title": sanitize(row["title"])[:80],
-            "kind": row["kind"], "source_url": row["source_url"],
-            "content_type": row["content_type"],
+            "slug": row["slug"], "title": validated["title"],
+            "kind": validated["kind"], "source_url": validated["source_url"],
+            "content_type": validated["content_type"],
         }
         return f"lib:{row['slug']}", item
 

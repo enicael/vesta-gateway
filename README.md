@@ -107,7 +107,9 @@ fingidos.
   interações do Chromecast reportado. A ação é obrigatória e tipada em
   `params.action` (`play` ou `stop`); a mídia é opcional, só acompanha
   `play` e é a da tabela fixa do firmware em `params.media`
-  (`demo-video`, `demo-short` ou `demo-audio`), nenhuma outra chave —
+  (`demo-video`, `demo-short` ou `demo-audio`) ou o item da biblioteca
+  do dono em `params.item` (`source_kind: "owner_library"`), nenhuma
+  outra chave —
   o firmware recusa chave fora do contrato, então mídia com `stop`
   também é recusada aqui. Corpo da API só aceita `command`, `target`,
   `action`, `app` e `media`; ação/mídia/alvo fora da lista e campo
@@ -310,7 +312,9 @@ pública (`GET /v1`, campo `integrations`) e na descoberta autenticada.
   é caminho estreito futuro que exige conta de desenvolvedor, certificação
   e configuração do dono — não implementado, sem imitação de aplicativo e
   sem guardar senha/cookie.
-- **Chromecast:** tocar/parar mídia fechada local provado para áudio.
+- **Chromecast:** tocar/parar mídia fechada local provado para áudio;
+  item direto cadastrado na biblioteca do dono toca pedindo pelo nome,
+  com sucesso só quando o Chromecast confirmar reproduzindo.
 - **Google Home:** não implementado. O caminho oficial Cloud-to-cloud é o
   Google comandando endpoints da Vesta após OAuth/fulfillment, com projeto
   no Developer Console, perfil de empresa, Test Suite, política e
@@ -326,11 +330,12 @@ MP3/M4A/AAC/OGG/WAV/FLAC). O Muse lista
 `GET /v1/homes/<casa>/media-library` dentro do escopo `device.media` e
 toca pelo nome/slug (`media: "lib:<slug>"`), nunca por URL livre; a URL
 cadastrada não volta em lista, descoberta, histórico ou exportação e só
-vai no envelope tipado para a Vesta daquela casa. Parar é
-`action: "stop"` sem mídia. Sucesso só com `PLAYING` confirmado pelo
-Chromecast; o item direto depende do firmware novo aceitar
-`params.media_item` e ser provado na casa — firmware antigo recusa a
-chave nova de forma honesta.
+vai no envelope para a Vesta daquela casa, como `params.item` com
+`source_kind: "owner_library"`, `item_id`, `title`, `media_type`,
+`media_url` HTTPS pública segura, `mime_type` coerente e
+`stream_type: "buffered"`. Item direto cadastrado toca; parar é
+`action: "stop"` sem mídia. Sucesso só com o Chromecast confirmando
+reproduzindo; sem confirmação, não verificado ou falhou.
 
 Link do YouTube pode ficar cadastrado, mas aparece como
 `requires_custom_receiver` e o play é recusado sem executar: não há

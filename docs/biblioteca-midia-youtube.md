@@ -34,7 +34,7 @@ sempre HTTPS público, sem senha embutida, sem host local/privado
 literal e sem porta fora do padrão. O codec dentro do contêiner ainda
 decide no aparelho: sucesso só existe com o Chromecast confirmando
 `PLAYING`; `BUFFERING` não é sucesso, e `LOAD_FAILED` é
-`unverified/cast_load_failed`, nunca sucesso inventado.
+`media_load_failed`, nunca sucesso inventado.
 
 Fonte de formatos e receiver padrão:
 <https://developers.google.com/cast/docs/media> e
@@ -79,62 +79,52 @@ registrar o Chromecast de teste, obter application ID e credenciais
 da YouTube Data API para as checagens exigidas; só então firmware
 lança o receiver customizado e a prova é feita na casa.
 
-## Contrato para o firmware (Antigravity)
+## Contrato com a placa corrigida
 
-O firmware atual (0.6.0-stage6) só aceita a tabela fixa
-`demo-video/demo-short/demo-audio` e recusa chave fora do contrato.
-Para a biblioteca tocar de verdade, o firmware precisa aceitar, além
-disso, `params.media = "lib:<slug>"` acompanhado de
-`params.media_item` tipado, resolvido pelo gateway a partir do
-cadastro do dono:
+A placa aceita, em `device.media` com `action: "play"`, o item do
+cadastro do dono resolvido pelo gateway em `params.item`:
 
 ```json
 {
   "action": "play",
-  "media": "lib:show-ao-vivo",
-  "media_item": {
-    "id": "show-ao-vivo",
+  "item": {
+    "item_id": "show-ao-vivo",
     "title": "Show ao vivo",
-    "kind": "video",
-    "content_url": "https://exemplo.invalid/show.mp4",
-    "content_type": "video/mp4"
+    "media_type": "video",
+    "source_kind": "owner_library",
+    "media_url": "https://exemplo.invalid/show.mp4",
+    "mime_type": "video/mp4",
+    "stream_type": "buffered"
   }
 }
 ```
 
-Regras para o firmware, sem abrir URL livre do Muse:
+`media_type` é `audio` ou `video`; `mime_type` é obrigatório e
+coerente com o item; `stream_type` é opcional (`buffered` ou `live`,
+o gateway manda `buffered`). O catálogo de demonstração continua em
+`params.media` (`demo-video`, `demo-short`, `demo-audio`) e parar é
+`action: "stop"` sem mídia. Item da biblioteca nunca vai como
+`media`/`media_item` para a placa, e nenhuma chave extra acompanha.
 
-1. Só aceitar `media_item` quando `media` for `lib:<id>` e os dois
-   ids coincidirem; qualquer chave extra continua recusada.
-2. Validar de novo na placa: `kind` em `video|audio`, `content_type`
-   da allowlist Cast, `content_url` HTTPS, sem credencial embutida,
-   tamanho limitado, título limitado e escapado em JSON com cJSON
-   (nunca `snprintf` com string do dono sem escape).
-3. Estado primeiro: descobrir/confirmar o Chromecast e o estado do
-   receiver antes do LOAD; já tocando outro conteúdo, o LOAD substitui
-   só porque o dono pediu play.
-4. LOAD no Default Media Receiver com `contentId`, `contentType`,
-   `streamType: BUFFERED` e metadata com título. Sucesso só com
-   `MEDIA_STATUS` e `playerState: PLAYING` dentro do prazo.
-   `BUFFERING` continua esperando até o prazo e depois é
-   `unverified`, não sucesso.
-5. `LOAD_FAILED`/`INVALID_REQUEST` viram `unverified` com motivo
-   fechado `cast_load_failed`, registrando no log local só o tipo do
-   erro do Cast, sem URL. Stop continua confirmando parada pelo
-   estado do receiver.
-6. Demo continua igual. YouTube não entra no firmware nesta etapa:
-   sem receiver customizado registrado, item YouTube nem chega à placa.
+Travas dos dois lados, sem abrir URL livre do Muse: o gateway só
+resolve item cadastrado pelo dono no portal, revalidando no pedido as
+travas do cadastro (HTTPS público, sem credencial embutida, sem host
+local/privado literal, sem porta fora do padrão, formato aceito); a
+placa recusa esquema inseguro, credencial embutida, host local ou
+privado e DNS resolvendo para endereço privado. Desconhecido e
+YouTube recusam no gateway sem publicar nada.
+
+Estado primeiro e sucesso honesto: sucesso só com o Chromecast
+confirmando reproduzindo; `BUFFERING` não é sucesso. Falha de carga
+volta com motivo fechado (por exemplo `media_load_failed`), nunca
+sucesso inventado, e parar confirma a parada pelo estado do
+receiver. YouTube não entra neste contrato: sem receiver customizado
+registrado, item YouTube nem chega à placa.
 
 ### Sobre o `load_failed` do vídeo de demonstração
 
 Em 27/12/2026 o áudio de demonstração tocou e parou confirmados; o
 vídeo de demonstração retornou `unverified/load_failed` mesmo com a
-TV mostrando reprodução rápida/sem som no relato de campo. No código
-publicado, o LOAD é padrão (MP4 público, `video/mp4`, BUFFERED,
-metadata genérica) e o firmware transforma qualquer
-`LOAD_FAILED`/`INVALID_REQUEST` em `load_failed`, sem guardar o
-detalhe do erro do receiver. Com essa evidência, não dá para afirmar
-que a causa estava no nosso lado nem corrigi-la no gateway; a
-correção honesta é o item 5 acima: capturar o tipo de erro fechado no
-firmware novo e reprovar/provar na casa com vídeo direto da
-biblioteca. Até lá, vídeo continua não confirmado.
+TV mostrando reprodução rápida/sem som no relato de campo. Por isso
+vídeo de demonstração continua não vendido como confirmado: cada
+pedido vale pela confirmação do aparelho naquela vez.

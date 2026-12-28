@@ -130,10 +130,23 @@ class MediaLibraryTests(unittest.TestCase):
         self.assertEqual(command["media_title"], "Show ao vivo")
         self.assertNotIn("media.example.invalid", json.dumps(command))
         envelope = self.publisher.messages[-1][1]
-        self.assertEqual(envelope["params"]["media"], "lib:show-ao-vivo")
-        self.assertEqual(envelope["params"]["media_item"]["kind"], "video")
-        self.assertEqual(envelope["params"]["media_item"]["content_type"], "video/mp4")
-        self.assertIn("media.example.invalid", envelope["params"]["media_item"]["content_url"])
+        # Contrato da placa corrigida: params.item owner_library, sem
+        # media/media_item nem chave extra.
+        self.assertEqual(
+            envelope["params"],
+            {
+                "action": "play",
+                "item": {
+                    "item_id": "show-ao-vivo",
+                    "title": "Show ao vivo",
+                    "media_type": "video",
+                    "source_kind": "owner_library",
+                    "media_url": "https://media.example.invalid/show.mp4?token=segredo-do-dono",
+                    "mime_type": "video/mp4",
+                    "stream_type": "buffered",
+                },
+            },
+        )
 
         again = self.service.api_create_command(
             credential, "vesta-abc123", "device.media",
@@ -184,12 +197,98 @@ class MediaLibraryTests(unittest.TestCase):
             self.service.authenticate_credential(exchanged["credential"])
         self.assertEqual(raised.exception.code, "credential_revoked")
 
+    def test_audio_item_and_demo_catalog_still_use_board_contract(self):
+        self.service.add_media_library_item(
+            self.owner["id"], "vesta-abc123", "Música calma",
+            "https://media.example.invalid/calma.mp3",
+        )
+        credential, _ = credential_for(self.service, self.owner)
+        self.service.api_create_command(
+            credential, "vesta-abc123", "device.media",
+            "sala-de-estar", "play", None, "lib:musica-calma",
+            "pedido-musica-calma-1",
+        )
+        params = self.publisher.messages[-1][1]["params"]
+        self.assertEqual(params["item"]["media_type"], "audio")
+        self.assertEqual(params["item"]["mime_type"], "audio/mpeg")
+        self.assertEqual(params["item"]["source_kind"], "owner_library")
+        self.assertNotIn("media", params)
+        self.assertNotIn("media_item", params)
+
+        self.service.api_create_command(
+            credential, "vesta-abc123", "device.media",
+            "sala-de-estar", "play", None, "demo-audio",
+            "pedido-demo-audio-1",
+        )
+        self.assertEqual(
+            self.publisher.messages[-1][1]["params"],
+            {"action": "play", "media": "demo-audio"},
+        )
+
+    def test_tampered_library_row_refuses_without_publish(self):
+        item = self.add_video()
+        credential, _ = credential_for(self.service, self.owner)
+        for source_url, kind, content_type in [
+            ("http://media.example.invalid/show.mp4", "video", "video/mp4"),
+            ("https://user:pass@media.example.invalid/show.mp4", "video", "video/mp4"),
+            ("https://127.0.0.1/show.mp4", "video", "video/mp4"),
+            ("https://media.example.invalid/show.mp4", "audio", "audio/mpeg"),
+        ]:
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE media_library SET source_url = ?, kind = ?, "
+                    "content_type = ? WHERE id = ?",
+                    (source_url, kind, content_type, item["id"]),
+                )
+            with self.assertRaises(GatewayError) as raised:
+                self.service.api_create_command(
+                    credential, "vesta-abc123", "device.media",
+                    "sala-de-estar", "play", None, "lib:show-ao-vivo",
+                    "pedido-adulterado-1",
+                )
+            self.assertEqual(
+                raised.exception.code, "invalid_media_library_item"
+            )
+        self.assertEqual(self.publisher.messages, [])
+
+    def test_board_load_failure_reason_is_honest_and_kept(self):
+        self.add_video()
+        credential, _ = credential_for(self.service, self.owner)
+        command = self.service.api_create_command(
+            credential, "vesta-abc123", "device.media",
+            "sala-de-estar", "play", None, "lib:show-ao-vivo",
+            "pedido-falha-carga-1",
+        )
+        payload = json.dumps({
+            "version": 1,
+            "command_id": command["command_id"],
+            "vesta_id": "vesta-abc123",
+            "status": "failed",
+            "reason": "media_load_failed",
+            "data": {"playerState": "IDLE", "state_confirmed": False},
+        }).encode()
+        self.assertTrue(
+            self.service.handle_mqtt_message(
+                "vesta/vesta-abc123/resp", payload
+            )
+        )
+        final = self.service.get_command(
+            self.owner["id"], command["command_id"]
+        )
+        self.assertEqual(final["status"], "failed")
+        self.assertEqual(final["outcome"], "failed")
+        self.assertEqual(final["reason"], "media_load_failed")
+        self.assertNotIn("media.example.invalid", json.dumps(final))
+
     def test_presentation_and_portal_teach_library_and_youtube_limit(self):
         presentation = public_api_presentation()
         blob = json.dumps(presentation, ensure_ascii=False)
         self.assertIn("/media-library", blob)
         self.assertIn("requires_custom_receiver", blob)
         self.assertIn("Nunca envie URL", presentation["document"])
+        self.assertIn("Item direto cadastrado toca", presentation["document"])
+        self.assertIn("YouTube cadastrado", presentation["document"])
+        self.assertIn("não toca", presentation["document"])
         self.assertNotIn("vesta-abc123", blob)
         index = (STATIC / "index.html").read_text(encoding="utf-8")
         app_js = (STATIC / "app.js").read_text(encoding="utf-8")
@@ -203,8 +302,9 @@ class MediaLibraryTests(unittest.TestCase):
         for needle in [
             "developers.google.com/cast/docs/registration",
             "developers.google.com/youtube/terms/required-minimum-functionality",
-            "params.media_item",
-            "cast_load_failed",
+            "params.item",
+            "owner_library",
+            "media_load_failed",
         ]:
             self.assertIn(needle, doc)
 
