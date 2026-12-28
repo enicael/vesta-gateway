@@ -344,6 +344,44 @@
         <p id="devices-empty" class="empty" hidden>Nenhuma Vesta vinculada ainda. Vincule a primeira abaixo.</p>
       </section>
 
+      <!-- Frente 2: API autenticada do Muse. O vínculo nasce aqui, com
+           código curto de uso único; o Muse troca o código por uma
+           credencial própria da casa, guardada só como hash no servidor.
+           Revogar é um clique e vale na hora. -->
+      <section class="card" aria-labelledby="muse-title">
+        <div class="section-title">
+          <div>
+            <p class="eyebrow">SEU MUSE</p>
+            <h2 id="muse-title">Vincular meu Muse</h2>
+            <p class="muted">Com o vínculo, seu Muse comanda a casa direto pela API autenticada — sem abrir este portal e sem navegador no meio. Você gera um código curto de uso único, passa o código para o seu Muse e ele troca o código por uma credencial própria desta casa. A credencial nunca aparece aqui de novo: no servidor fica só a impressão dela. Revogar é um clique e vale na hora.</p>
+          </div>
+        </div>
+        <form id="muse-link-form">
+          <label>Casa (sua Vesta)
+            <select id="muse-device" required></select>
+          </label>
+          <label>Nome da credencial
+            <input id="muse-label" value="Meu Muse" maxlength="80" required>
+          </label>
+          <label>O que ela pode fazer
+            <select id="muse-preset">
+              <option value="command">Comandar a casa (comandos fechados)</option>
+              <option value="read">Só leitura (estado e descoberta)</option>
+            </select>
+          </label>
+          <button class="primary" type="submit">Gerar código de vínculo</button>
+          <p id="muse-link-error" class="error" role="alert"></p>
+        </form>
+        <div id="muse-code" class="muse-code" hidden>
+          <p class="muted">Código de vínculo, válido por poucos minutos e de uso único. Passe este código para o seu Muse agora:</p>
+          <strong id="muse-code-value"></strong>
+          <p class="muted" id="muse-code-expiry"></p>
+        </div>
+        <h3>Credenciais vinculadas</h3>
+        <div id="muse-credentials"></div>
+        <p id="muse-credentials-empty" class="muted">Nenhuma credencial vinculada ainda.</p>
+      </section>
+
       <section class="grid">
         <form id="bind-form" class="card">
           <h2>Vincular unidade</h2>

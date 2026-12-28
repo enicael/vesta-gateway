@@ -136,6 +136,37 @@ fingidos.
   conferir o estado real. A resposta persistida é allowlist (alvo
   fechado, ação, `state_confirmed`, duplicado): IP, MAC, SSID, Live ID
   ou campo extra não persistem nem aparecem.
+- API autenticada do Muse (frente 2): o Muse comanda a casa direto,
+  sem navegador no meio. O vínculo nasce no portal, na seção "Vincular
+  meu Muse": o dono logado gera um código curto de uso único (validade
+  de 10 minutos), passa o código para o Muse dele e o Muse troca o
+  código pela credencial em `POST /v1/link`. A credencial é própria
+  daquela casa e daquele usuário, aparece uma única vez na troca e no
+  servidor fica só o hash dela — o mesmo vale para o código. Cada
+  credencial tem escopo fechado: uma casa, comandos da lista
+  implementada e, opcionalmente, alvos fechados; o portal oferece
+  "comandar a casa" e "só leitura". A lista de credenciais no portal
+  mostra escopo e último uso, e revogar é um clique que vale na hora.
+  Com a credencial em `Authorization: Bearer`, a API é:
+  `GET /v1/me`, `GET /v1/homes`,
+  `GET /v1/homes/<vesta-xxxxxx>/devices` (aparelhos reportados, sem
+  endereço da casa),
+  `POST /v1/homes/<vesta-xxxxxx>/commands` com corpo fechado
+  (`command`, `target`, `action`, `app`, `media`, `idempotency_key`) e
+  `GET /v1/commands/<command_id>?wait=15` esperando a confirmação da
+  placa por até 20 segundos. É o mesmo envelope, a mesma validade
+  abaixo do teto de 300 s e o mesmo histórico do portal — que passa a
+  mostrar quem pediu ("pedido pela API"). A resposta traz o estado da
+  placa e o desfecho honesto em `outcome`: `confirmed` só com sucesso
+  confirmado, `unverified` quando executou sem confirmar (inclusive
+  duplicado ambíguo, que continua exigindo conferir o estado real),
+  `failed` com o motivo e `pending` enquanto não há estado final.
+  Credencial inválida ou revogada, fora de escopo e alvo, ação,
+  aplicativo, mídia ou campo fora das listas são recusados sem
+  publicar nada. Repetir a chamada com a mesma `idempotency_key` na
+  mesma credencial devolve o comando que já existe, nunca executa duas
+  vezes. A credencial deve morar no cofre de quem vincula, nunca em
+  chat ou memória de conversa.
 - Banco SQLite próprio, no volume da stack. Não usa o Postgres existente de
   outros projetos.
 
@@ -203,7 +234,10 @@ aplicativo com tabela fechada e confirmação de abertura, tocar/parar
 no Chromecast com ação obrigatória, mídia da tabela fechada e
 confirmação de reprodução/parada, acordar o Xbox só com alvo e ação
 fechados e os motivos honestos de Live ID não aprendido e de acordar
-não confirmado, autorização
+não confirmado, vínculo do Muse com código de uso único e credencial
+guardada só como hash, escopo e revogação valendo na hora, comandos
+fechados pela API com idempotência e desfecho honesto, migração do
+banco antigo sem perder histórico, autorização
 pendente honesta, remoção do IP, duplicado ambíguo, unidade
 desconhecida/revogada, comandos fechados, migração do banco,
 login/CSRF/vínculo por HTTP e cliente MQTT contra um broker falso local.

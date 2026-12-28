@@ -85,6 +85,9 @@ def make_handler(app: Application):
                 if path.startswith("/api/"):
                     self._api(method, path, parse_qs(parsed.query))
                     return
+                if path.startswith("/v1/"):
+                    self._v1(method, path, parse_qs(parsed.query))
+                    return
                 self._send_error_json(404, "not_found", "rota nao encontrada")
             except GatewayError as exc:
                 self._send_error_json(exc.status, exc.code, exc.message)
@@ -224,7 +227,167 @@ def make_handler(app: Application):
                 )
                 return
 
+            # Frente 2: vínculo do Muse pelo portal. Gerar código e
+            # revogar são decisões do dono logado, com CSRF como o resto.
+            if method == "GET" and path == "/api/muse/credentials":
+                self._send_json(200, app.service.list_credentials(owner_id))
+                return
+            if method == "POST" and path == "/api/muse/link-codes":
+                body = self._read_json_body()
+                if set(body) - {"device_id", "label", "preset", "commands", "targets"}:
+                    raise GatewayError(
+                        422, "unknown_field", "campo fora do corpo fechado do vinculo"
+                    )
+                link = app.service.create_link_code(
+                    owner_id,
+                    str(body.get("device_id", "")),
+                    str(body.get("label", "")),
+                    body.get("preset"),
+                    body.get("commands"),
+                    body.get("targets"),
+                )
+                self._send_json(201, {"link_code": link})
+                return
+            match = re.fullmatch(r"/api/muse/credentials/(cred_[0-9a-f]{12})/revoke", path)
+            if method == "POST" and match:
+                self._read_json_body(required=False)
+                credential = app.service.revoke_credential(owner_id, match.group(1))
+                self._send_json(200, {"credential": credential})
+                return
+
             self._send_error_json(404, "not_found", "rota da API nao encontrada")
+
+        def _v1(self, method: str, path: str, query: dict) -> None:
+            """API autenticada do Muse: comando direto, sem navegador.
+
+            Autenticação por credencial própria da casa e do usuário
+            (Authorization: Bearer), escopo fechado, mesmo envelope e
+            mesma resposta honesta do portal. Nada de proxy genérico.
+            """
+            if method == "POST" and path == "/v1/link":
+                key = f"link:{self.client_address[0]}"
+                if not app.login_allowed(key):
+                    self._send_error_json(
+                        429, "too_many_attempts", "muitas tentativas; aguarde alguns minutos"
+                    )
+                    return
+                body = self._read_json_body()
+                if set(body) - {"code"}:
+                    raise GatewayError(
+                        422, "unknown_field", "campo fora do corpo fechado do vinculo"
+                    )
+                try:
+                    exchanged = app.service.exchange_link_code(body.get("code"))
+                except GatewayError:
+                    app.record_login_failure(key)
+                    raise
+                self._send_json(201, exchanged)
+                return
+
+            credential = self._require_credential()
+            if method == "GET" and path == "/v1/me":
+                self._send_json(
+                    200,
+                    {
+                        "credential_id": credential["credential_id"],
+                        "label": credential["label"],
+                        "home": credential["device_id"],
+                        "scope": credential["scope"],
+                    },
+                )
+                return
+            if method == "GET" and path == "/v1/homes":
+                home = app.service.api_home(credential, credential["device_id"])
+                self._send_json(200, {"homes": [home]})
+                return
+            match = re.fullmatch(r"/v1/homes/(vesta-[0-9a-f]{6})/devices", path)
+            if method == "GET" and match:
+                self._send_json(
+                    200, app.service.api_home(credential, match.group(1))
+                )
+                return
+            match = re.fullmatch(r"/v1/homes/(vesta-[0-9a-f]{6})/commands", path)
+            if method == "POST" and match:
+                body = self._read_json_body()
+                if set(body) - {
+                    "command",
+                    "target",
+                    "action",
+                    "app",
+                    "media",
+                    "idempotency_key",
+                }:
+                    raise GatewayError(
+                        422,
+                        "unknown_field",
+                        "campo fora do corpo fechado do comando",
+                    )
+                command = app.service.api_create_command(
+                    credential,
+                    match.group(1),
+                    str(body.get("command", "")),
+                    body.get("target"),
+                    body.get("action"),
+                    body.get("app"),
+                    body.get("media"),
+                    body.get("idempotency_key"),
+                )
+                wait = self._wait_seconds(query)
+                if wait > 0 and command["status"] not in {
+                    "success",
+                    "unverified",
+                    "failed",
+                    "timeout",
+                    "rejected",
+                    "duplicate",
+                }:
+                    command = app.service.wait_command(
+                        credential, command["command_id"], wait
+                    )
+                status = 202 if command["outcome"] == "pending" else 200
+                self._send_json(status, {"command": command})
+                return
+            match = re.fullmatch(r"/v1/commands/([A-Za-z0-9._:-]+)", path)
+            if method == "GET" and match:
+                wait = self._wait_seconds(query)
+                if wait > 0:
+                    command = app.service.wait_command(
+                        credential, match.group(1), wait
+                    )
+                else:
+                    command = app.service.api_get_command(credential, match.group(1))
+                self._send_json(200, {"command": command})
+                return
+            self._send_error_json(404, "not_found", "rota da API nao encontrada")
+
+        def _wait_seconds(self, query: dict) -> float:
+            raw = (query.get("wait") or [None])[0]
+            if raw is None:
+                return 0.0
+            try:
+                wait = float(raw)
+            except (TypeError, ValueError):
+                raise GatewayError(422, "invalid_wait", "espera invalida")
+            if not (0 <= wait <= 20):
+                raise GatewayError(
+                    422, "invalid_wait", "espera deve ficar entre 0 e 20 segundos"
+                )
+            return wait
+
+        def _require_credential(self) -> dict:
+            header = self.headers.get("Authorization", "")
+            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            key = f"api:{self.client_address[0]}"
+            if not app.login_allowed(key):
+                raise GatewayError(
+                    429, "too_many_attempts", "muitas tentativas; aguarde alguns minutos"
+                )
+            try:
+                return app.service.authenticate_credential(token)
+            except GatewayError as exc:
+                if exc.code == "invalid_credential":
+                    app.record_login_failure(key)
+                raise
 
         def _login(self) -> None:
             body = self._read_json_body()

@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from .config import Config
 from .db import Database
-from .security import verify_password
+from .security import hash_secret, verify_password, verify_secret
 
 LOG = logging.getLogger("vesta_gateway.service")
 
@@ -196,6 +196,25 @@ FINAL_STATES = {
     "rejected",
     "duplicate",
 }
+# Frente 2 — API autenticada do Muse. O vínculo nasce no portal com um
+# código curto de uso único; o Muse troca o código por uma credencial
+# própria daquela casa e daquele usuário, guardada só como hash no
+# servidor. Cada credencial tem escopo fechado: uma casa (a unidade
+# vinculada), comandos da lista implementada e, opcionalmente, alvos
+# fechados. Revogar vale na hora. A API só executa o que o gateway já
+# conhece, pelo mesmo envelope e com a mesma resposta honesta.
+LINK_CODE_TTL_SECONDS = 600
+LINK_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CREDENTIAL_ID_RE = re.compile(r"^cred_[0-9a-f]{12}$")
+IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
+READ_ONLY_COMMANDS = {"system.status", "device.discover", "device.presence"}
+SCOPE_PRESETS = {
+    # Comandar a casa: todos os comandos fechados já implementados.
+    "command": {"commands": sorted(IMPLEMENTED_COMMANDS), "targets": None},
+    # Só leitura: estado e descoberta, nenhum comando sobre aparelho.
+    "read": {"commands": sorted(READ_ONLY_COMMANDS), "targets": None},
+}
+ALL_CLOSED_TARGETS = set().union(*COMMAND_TARGETS.values())
 # O firmware atual inclui wifi.ip em system.status. A regra do produto e que
 # enderecamento da casa nao vira mapa no servidor/frontend, entao o gateway
 # remove esses campos antes de persistir ou devolver qualquer resposta.
@@ -725,6 +744,62 @@ def build_envelope(
     }
 
 
+def _command_outcome(status: str) -> str:
+    if status == "success":
+        return "confirmed"
+    if status in {"unverified", "duplicate"}:
+        return "unverified"
+    if status in FINAL_STATES:
+        return "failed"
+    return "pending"
+
+
+def _clean_scope(commands: Any, targets: Any) -> dict:
+    """Escopo fechado da credencial, validado contra as listas do gateway.
+
+    Comando fora da lista implementada ou alvo fora da lista fechada não
+    entra no escopo — escopo não é porta para comando novo.
+    """
+    if (
+        not isinstance(commands, list)
+        or not commands
+        or any(not isinstance(item, str) for item in commands)
+        or not set(commands) <= IMPLEMENTED_COMMANDS
+    ):
+        raise GatewayError(422, "invalid_scope", "escopo de comandos invalido")
+    if targets is not None:
+        if (
+            not isinstance(targets, list)
+            or not targets
+            or any(not isinstance(item, str) for item in targets)
+            or not set(targets) <= ALL_CLOSED_TARGETS
+        ):
+            raise GatewayError(422, "invalid_scope", "escopo de alvos invalido")
+        targets = sorted(set(targets))
+    return {"commands": sorted(set(commands)), "targets": targets}
+
+
+def _scope_from_json(raw: str) -> dict:
+    try:
+        scope = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {"commands": [], "targets": []}
+    if not isinstance(scope, dict):
+        return {"commands": [], "targets": []}
+    commands = scope.get("commands")
+    targets = scope.get("targets")
+    return {
+        "commands": sorted(
+            item for item in commands if item in IMPLEMENTED_COMMANDS
+        )
+        if isinstance(commands, list)
+        else [],
+        "targets": sorted(item for item in targets if item in ALL_CLOSED_TARGETS)
+        if isinstance(targets, list)
+        else None,
+    }
+
+
 class GatewayService:
     def __init__(self, config: Config, db: Database, publisher: Publisher | None = None):
         self.config = config
@@ -894,6 +969,10 @@ class GatewayService:
         action: str | None = None,
         app: str | None = None,
         media: str | None = None,
+        source: str = "portal",
+        credential_id: str | None = None,
+        requested_by: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict:
         if command not in ALLOWED_COMMANDS:
             raise GatewayError(422, "unknown_command", "comando fora da lista fechada")
@@ -916,6 +995,35 @@ class GatewayService:
         device = self._device_row(owner_id, device_id)
         if device["binding_status"] != "active":
             raise GatewayError(409, "device_revoked", "unidade revogada no gateway")
+
+        # Idempotência da API: repetir a chamada com a mesma chave, na
+        # mesma credencial, devolve o comando que já existe — nunca
+        # publica de novo. Mesma chave com comando diferente é conflito,
+        # não uma segunda execução disfarçada.
+        if credential_id and idempotency_key:
+            existing = self.db.query_one(
+                """
+                SELECT * FROM commands
+                WHERE credential_id = ? AND idempotency_key = ?
+                """,
+                (credential_id, idempotency_key),
+            )
+            if existing is not None:
+                same = (
+                    existing["device_id"] == device_id
+                    and existing["command"] == command
+                    and existing["target"] == target
+                    and (existing["action"] or None) == normalized_action
+                    and (existing["app"] or None) == normalized_app
+                    and (existing["media"] or None) == normalized_media
+                )
+                if not same:
+                    raise GatewayError(
+                        409,
+                        "idempotency_conflict",
+                        "chave de idempotencia ja usada com outro comando",
+                    )
+                return self.get_command(owner_id, existing["command_id"])
 
         now = now_epoch()
         envelope = build_envelope(
@@ -950,8 +1058,9 @@ class GatewayService:
                 INSERT INTO commands(
                     command_id, owner_id, device_pk, device_id, command, target,
                     action, app, media, status, reason, envelope_json, timeout_ms,
-                    expires_at, created_at, updated_at, final_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    expires_at, created_at, updated_at, final_at,
+                    source, credential_id, requested_by, idempotency_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     command_id,
@@ -971,6 +1080,10 @@ class GatewayService:
                     now,
                     now,
                     now if initial_status in FINAL_STATES else None,
+                    source if source in {"portal", "api"} else "portal",
+                    credential_id,
+                    requested_by,
+                    idempotency_key,
                 ),
             )
 
@@ -1103,6 +1216,17 @@ class GatewayService:
             else:
                 response_data = sanitize(raw_response)
         ambiguous = bool(row["ambiguous"])
+        # Quem pediu, para o histórico do portal: portal ou a credencial
+        # do Muse que chamou a API. Rótulo re-limpo na leitura, como o
+        # resto — endereço da casa não sai nem como nome de quem pediu.
+        source = row["source"] if "source" in row.keys() else "portal"
+        if source not in {"portal", "api"}:
+            source = "portal"
+        requested_by = row["requested_by"] if "requested_by" in row.keys() else None
+        if isinstance(requested_by, str):
+            requested_by = sanitize(requested_by).strip()[:80] or None
+        else:
+            requested_by = None
         return {
             "command_id": row["command_id"],
             "device_id": row["device_id"],
@@ -1112,6 +1236,12 @@ class GatewayService:
             "app": app,
             "media": media,
             "status": row["status"],
+            # Os três estados honestos da API do Muse, sem inventar
+            # sucesso: confirmado só com success da placa; duplicado e
+            # unverified são "não verificado"; o resto final é falha.
+            "outcome": _command_outcome(row["status"]),
+            "source": source,
+            "requested_by": requested_by,
             "reason": reason,
             "ambiguous": ambiguous,
             "original_status": row["original_status"],
@@ -1427,6 +1557,343 @@ class GatewayService:
                 """,
                 (status, reason, now, now if final else None, command_id),
             )
+
+    # -- Frente 2: vínculo e credencial do Muse -------------------------
+
+    def create_link_code(
+        self,
+        owner_id: int,
+        device_id: str,
+        label: str,
+        preset: str | None = None,
+        commands: Any = None,
+        targets: Any = None,
+    ) -> dict:
+        """Código curto de uso único, gerado no portal pelo dono logado.
+
+        O código aparece uma única vez nesta resposta; no servidor fica
+        só o hash. Validade de minutos: quem vincula troca o código pela
+        credencial logo em seguida.
+        """
+        device = self._device_row(owner_id, device_id)
+        if device["binding_status"] != "active":
+            raise GatewayError(409, "device_revoked", "unidade revogada no gateway")
+        label = sanitize(str(label or "")).strip()
+        if not (1 <= len(label) <= 80):
+            raise GatewayError(422, "invalid_label", "nome da credencial invalido")
+        if commands is None and targets is None:
+            chosen = SCOPE_PRESETS.get(preset or "command")
+            if chosen is None:
+                raise GatewayError(422, "invalid_scope", "escopo desconhecido")
+            scope = _clean_scope(list(chosen["commands"]), chosen["targets"])
+        else:
+            scope = _clean_scope(commands, targets)
+        raw_code = "".join(
+            secrets.choice(LINK_CODE_ALPHABET) for _ in range(8)
+        )
+        code = f"{raw_code[:4]}-{raw_code[4:]}"
+        now = now_epoch()
+        expires_at = now + LINK_CODE_TTL_SECONDS
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO muse_link_codes(
+                    owner_id, device_pk, device_id, label, code_hash,
+                    scope_json, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    owner_id,
+                    device["id"],
+                    device_id,
+                    label,
+                    hash_secret(raw_code),
+                    json.dumps(scope, separators=(",", ":")),
+                    now,
+                    expires_at,
+                ),
+            )
+        return {
+            "code": code,
+            "device_id": device_id,
+            "label": label,
+            "scope": scope,
+            "expires_at": expires_at,
+        }
+
+    def exchange_link_code(self, code: Any) -> dict:
+        """Troca o código de vínculo pela credencial, uma única vez.
+
+        A credencial em texto puro aparece só nesta resposta, para quem
+        vincula guardar no cofre dele. No servidor fica só o hash.
+        Código inválido, expirado ou já usado têm a mesma resposta.
+        """
+        normalized = re.sub(r"[^A-Za-z0-9]", "", str(code or "")).upper()
+        now = now_epoch()
+        row = None
+        if len(normalized) == 8:
+            row = self.db.query_one(
+                """
+                SELECT * FROM muse_link_codes
+                WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+                """,
+                (hash_secret(normalized), now),
+            )
+        if row is None:
+            raise GatewayError(
+                401, "invalid_link_code", "codigo de vinculo invalido ou expirado"
+            )
+        device = self.db.query_one(
+            "SELECT * FROM devices WHERE id = ? AND binding_status = 'active'",
+            (row["device_pk"],),
+        )
+        if device is None:
+            raise GatewayError(
+                401, "invalid_link_code", "codigo de vinculo invalido ou expirado"
+            )
+        public_id = f"cred_{secrets.token_hex(6)}"
+        secret = secrets.token_urlsafe(32)
+        scope = _scope_from_json(row["scope_json"])
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO muse_credentials(
+                    public_id, owner_id, device_pk, device_id, label,
+                    secret_hash, scope_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    public_id,
+                    row["owner_id"],
+                    row["device_pk"],
+                    row["device_id"],
+                    row["label"],
+                    hash_secret(secret),
+                    json.dumps(scope, separators=(",", ":")),
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE muse_link_codes SET used_at = ?, credential_id = ?
+                WHERE id = ?
+                """,
+                (now, public_id, row["id"]),
+            )
+        return {
+            "credential": f"vesta_{public_id}.{secret}",
+            "credential_id": public_id,
+            "device_id": row["device_id"],
+            "label": row["label"],
+            "scope": scope,
+            "created_at": now,
+        }
+
+    def authenticate_credential(self, token: Any) -> dict:
+        """Credencial da API: inválida ou revogada, nada é executado."""
+        match = re.fullmatch(r"vesta_(cred_[0-9a-f]{12})\.([A-Za-z0-9_-]+)", str(token or ""))
+        if match is None:
+            raise GatewayError(401, "invalid_credential", "credencial invalida")
+        public_id, secret = match.groups()
+        row = self.db.query_one(
+            "SELECT * FROM muse_credentials WHERE public_id = ?", (public_id,)
+        )
+        if row is None or not verify_secret(secret, row["secret_hash"]):
+            raise GatewayError(401, "invalid_credential", "credencial invalida")
+        if row["revoked_at"] is not None:
+            raise GatewayError(403, "credential_revoked", "credencial revogada")
+        now = now_epoch()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE muse_credentials SET last_used_at = ? WHERE public_id = ?",
+                (now, public_id),
+            )
+        return {
+            "credential_id": public_id,
+            "owner_id": row["owner_id"],
+            "device_pk": row["device_pk"],
+            "device_id": row["device_id"],
+            "label": row["label"],
+            "scope": _scope_from_json(row["scope_json"]),
+            "created_at": row["created_at"],
+            "last_used_at": now,
+        }
+
+    def list_credentials(self, owner_id: int) -> dict:
+        rows = self.db.query_all(
+            """
+            SELECT * FROM muse_credentials
+            WHERE owner_id = ? ORDER BY created_at DESC, public_id DESC
+            """,
+            (owner_id,),
+        )
+        credentials = [
+            {
+                "credential_id": row["public_id"],
+                "device_id": row["device_id"],
+                "label": sanitize(row["label"])[:80],
+                "scope": _scope_from_json(row["scope_json"]),
+                "created_at": row["created_at"],
+                "last_used_at": row["last_used_at"],
+                "revoked_at": row["revoked_at"],
+            }
+            for row in rows
+        ]
+        now = now_epoch()
+        pending = self.db.query_all(
+            """
+            SELECT * FROM muse_link_codes
+            WHERE owner_id = ? AND used_at IS NULL AND expires_at > ?
+            ORDER BY created_at DESC
+            """,
+            (owner_id, now),
+        )
+        link_codes = [
+            {
+                "device_id": row["device_id"],
+                "label": sanitize(row["label"])[:80],
+                "scope": _scope_from_json(row["scope_json"]),
+                "created_at": row["created_at"],
+                "expires_at": row["expires_at"],
+            }
+            for row in pending
+        ]
+        return {"credentials": credentials, "pending_link_codes": link_codes}
+
+    def revoke_credential(self, owner_id: int, public_id: str) -> dict:
+        if not CREDENTIAL_ID_RE.fullmatch(public_id or ""):
+            raise GatewayError(404, "credential_not_found", "credencial nao encontrada")
+        row = self.db.query_one(
+            "SELECT * FROM muse_credentials WHERE owner_id = ? AND public_id = ?",
+            (owner_id, public_id),
+        )
+        if row is None:
+            raise GatewayError(404, "credential_not_found", "credencial nao encontrada")
+        now = now_epoch()
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE muse_credentials
+                SET revoked_at = COALESCE(revoked_at, ?)
+                WHERE public_id = ?
+                """,
+                (now, public_id),
+            )
+        listed = self.list_credentials(owner_id)["credentials"]
+        return next(item for item in listed if item["credential_id"] == public_id)
+
+    def api_home(self, credential: dict, device_id: str) -> dict:
+        """A casa que a credencial alcança — só a dela, nenhuma outra."""
+        if device_id != credential["device_id"]:
+            raise GatewayError(
+                403, "out_of_scope", "credencial nao alcanca esta casa"
+            )
+        device = self.get_device(credential["owner_id"], device_id)
+        return {
+            "home": device["device_id"],
+            "display_name": device["display_name"],
+            "binding_status": device["binding_status"],
+            "online": device["online"],
+            "last_seen_at": device["last_seen_at"],
+            "reported_devices": device["reported_devices"],
+            "reported_devices_at": device["reported_devices_at"],
+            "reported_devices_state": device["reported_devices_state"],
+        }
+
+    def api_create_command(
+        self,
+        credential: dict,
+        device_id: str,
+        command: str,
+        target: str | None = None,
+        action: str | None = None,
+        app: str | None = None,
+        media: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """Comando fechado pela API, dentro do escopo da credencial.
+
+        Fora de escopo, alvo/ação/aplicativo/mídia fora das listas ou
+        campo inválido: recusa sem publicar nada. Dentro do escopo, é o
+        mesmo create_command do portal — mesmo envelope, mesma validade
+        abaixo do teto de 300 s, mesmo histórico com estado final.
+        """
+        if device_id != credential["device_id"]:
+            raise GatewayError(
+                403, "out_of_scope", "credencial nao alcanca esta casa"
+            )
+        if idempotency_key is not None and not IDEMPOTENCY_KEY_RE.fullmatch(
+            str(idempotency_key)
+        ):
+            raise GatewayError(
+                422, "invalid_idempotency_key", "chave de idempotencia invalida"
+            )
+        if command not in ALLOWED_COMMANDS:
+            raise GatewayError(422, "unknown_command", "comando fora da lista fechada")
+        if command not in IMPLEMENTED_COMMANDS:
+            raise GatewayError(
+                422,
+                "command_not_implemented_yet",
+                "comando previsto no protocolo, mas ainda nao implementado nesta etapa",
+            )
+        resolved_target = target if target is not None else DEFAULT_TARGETS[command]
+        if not isinstance(resolved_target, str) or resolved_target not in COMMAND_TARGETS[command]:
+            raise GatewayError(
+                422, "unknown_target", "alvo fora da lista fechada deste comando"
+            )
+        # Valida ação/aplicativo/mídia antes do escopo, para a recusa
+        # dizer o motivo certo; nada é publicado em nenhuma recusa.
+        normalized_action = normalize_action(command, action, resolved_target)
+        normalize_app(command, app)
+        normalize_media(command, normalized_action, media)
+        scope = credential["scope"]
+        if command not in scope["commands"]:
+            raise GatewayError(
+                403, "out_of_scope", "comando fora do escopo da credencial"
+            )
+        if scope["targets"] is not None and resolved_target not in scope["targets"]:
+            raise GatewayError(
+                403, "out_of_scope", "alvo fora do escopo da credencial"
+            )
+        return self.create_command(
+            credential["owner_id"],
+            device_id,
+            command,
+            resolved_target,
+            action,
+            app,
+            media,
+            source="api",
+            credential_id=credential["credential_id"],
+            requested_by=credential["label"],
+            idempotency_key=idempotency_key,
+        )
+
+    def api_get_command(self, credential: dict, command_id: str) -> dict:
+        command = self.get_command(credential["owner_id"], command_id)
+        if command["device_id"] != credential["device_id"]:
+            raise GatewayError(404, "command_not_found", "comando nao encontrado")
+        return command
+
+    def wait_command(
+        self, credential: dict, command_id: str, wait_seconds: float
+    ) -> dict:
+        """Espera curta pela confirmação da placa, sem inventar sucesso.
+
+        Passou o prazo, devolve o estado que houver — pendente continua
+        pendente, e quem chamou diz que ainda não confirmou.
+        """
+        import time as _time
+
+        deadline = _time.monotonic() + max(0.0, min(wait_seconds, 20.0))
+        while True:
+            command = self.api_get_command(credential, command_id)
+            if command["status"] in FINAL_STATES:
+                return command
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                return command
+            _time.sleep(min(0.1, remaining))
 
     def expire_stale_commands(self, now: int | None = None) -> int:
         current = now_epoch() if now is None else now

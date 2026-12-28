@@ -8,6 +8,8 @@ const state = {
   // e histórico expandido precisam sobreviver ao redesenho.
   openReported: new Set(),
   historyExpanded: new Set(),
+  credentials: [],
+  pendingLinkCodes: [],
 };
 
 // Histórico: só os últimos cinco na tela; expandir mostra o restante
@@ -580,6 +582,7 @@ function deviceCard(device) {
       <div>
         <strong>${escapeHtml(commandLabel(command))}</strong>
         <small>${escapeHtml(formatTime(command.created_at))} · ${escapeHtml(command.command_id)}</small>
+        ${command.source === "api" ? `<small>pedido pela API · ${escapeHtml(command.requested_by || "Muse vinculado")}</small>` : ""}
         ${command.reason ? `<small>motivo: ${escapeHtml(command.reason)}</small>` : ""}
         ${command.needs_real_state_check ? `<small class="warning">Duplicado ambíguo: confira o estado real antes de tentar de novo. Não é sucesso automático.</small>` : ""}
       </div>
@@ -779,6 +782,56 @@ function updateArrival(me) {
   }
 }
 
+// Frente 2: credenciais do Muse vinculadas a esta conta. A tela mostra
+// escopo e último uso, nunca a credencial — ela só apareceu uma vez,
+// para quem vinculou. Revogar é um clique e vale na hora.
+function scopeLabel(scope) {
+  const commands = (scope && scope.commands) || [];
+  const readOnly = ["system.status", "device.discover", "device.presence"];
+  const kind = commands.every((command) => readOnly.includes(command))
+    ? "só leitura"
+    : "comandar a casa";
+  const targets = scope && scope.targets
+    ? ` · alvos: ${scope.targets.join(", ")}`
+    : "";
+  return `${kind} · ${commands.length} comandos fechados${targets}`;
+}
+
+function renderCredentials() {
+  const select = $("#muse-device");
+  const current = select.value;
+  const active = state.devices.filter((device) => device.binding_status === "active");
+  select.innerHTML = active.map((device) =>
+    `<option value="${escapeHtml(device.device_id)}">${escapeHtml(device.display_name)} (${escapeHtml(device.device_id)})</option>`
+  ).join("");
+  if (active.some((device) => device.device_id === current)) select.value = current;
+
+  const pending = state.pendingLinkCodes.map((link) => `
+    <div class="command">
+      <div>
+        <strong>${escapeHtml(link.label)}</strong>
+        <small>código de vínculo aguardando troca · ${escapeHtml(link.device_id)} · vence ${escapeHtml(formatTime(link.expires_at))}</small>
+        <small>${escapeHtml(scopeLabel(link.scope))}</small>
+      </div>
+      <div class="status unverified">aguardando</div>
+    </div>`).join("");
+  const credentials = state.credentials.map((credential) => `
+    <div class="command">
+      <div>
+        <strong>${escapeHtml(credential.label)}</strong>
+        <small>${escapeHtml(credential.device_id)} · vinculada ${escapeHtml(formatTime(credential.created_at))}</small>
+        <small>${escapeHtml(scopeLabel(credential.scope))}</small>
+        <small>último uso: ${credential.last_used_at ? escapeHtml(formatTime(credential.last_used_at)) : "ainda não usada"}</small>
+        ${credential.revoked_at ? `<small class="warning">revogada em ${escapeHtml(formatTime(credential.revoked_at))} — não comanda mais nada.</small>` : ""}
+      </div>
+      ${credential.revoked_at
+        ? `<div class="status failed">revogada</div>`
+        : `<button type="button" class="danger" data-revoke-credential="${escapeHtml(credential.credential_id)}">Revogar</button>`}
+    </div>`).join("");
+  $("#muse-credentials").innerHTML = pending + credentials;
+  $("#muse-credentials-empty").hidden = Boolean(pending || credentials);
+}
+
 async function refresh() {
   const me = await api("/api/me");
   state.csrf = me.csrf_token;
@@ -795,6 +848,10 @@ async function refresh() {
 
   $("#devices").innerHTML = state.devices.map(deviceCard).join("");
   $("#devices-empty").hidden = state.devices.length !== 0;
+  const muse = await api("/api/muse/credentials");
+  state.credentials = muse.credentials;
+  state.pendingLinkCodes = muse.pending_link_codes;
+  renderCredentials();
   updateDiagram(me);
   updateArrival(me);
 }
@@ -858,6 +915,47 @@ $("#bind-form").addEventListener("submit", async (event) => {
     await refresh();
   } catch (error) {
     $("#bind-error").textContent = error.message;
+  }
+});
+
+$("#muse-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("#muse-link-error").textContent = "";
+  try {
+    const data = await api("/api/muse/link-codes", {
+      method: "POST",
+      body: {
+        device_id: $("#muse-device").value,
+        label: $("#muse-label").value.trim(),
+        preset: $("#muse-preset").value,
+      },
+    });
+    // O código aparece uma única vez, aqui. O redesenho de poucos em
+    // poucos segundos não apaga esta caixa: ela fica fora da lista.
+    $("#muse-code-value").textContent = data.link_code.code;
+    $("#muse-code-expiry").textContent =
+      `Vence ${formatTime(data.link_code.expires_at)}. Depois da troca, este código não serve mais.`;
+    $("#muse-code").hidden = false;
+    await refresh();
+  } catch (error) {
+    $("#muse-link-error").textContent = error.message;
+  }
+});
+
+$("#muse-credentials").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-revoke-credential]");
+  if (!button) return;
+  if (!confirm("Revogar esta credencial? Ela para de comandar a casa na hora.")) return;
+  button.disabled = true;
+  try {
+    await api(`/api/muse/credentials/${encodeURIComponent(button.dataset.revokeCredential)}/revoke`, {
+      method: "POST",
+      body: {},
+    });
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+    button.disabled = false;
   }
 });
 

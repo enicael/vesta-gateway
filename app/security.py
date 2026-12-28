@@ -48,6 +48,21 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
+def hash_secret(value: str) -> str:
+    """Hash de segredo de alta entropia (credencial do Muse, código de vínculo).
+
+    O valor em si é aleatório e longo, então SHA-256 basta e mantém a
+    chamada da API rápida — diferente de senha humana, que usa PBKDF2.
+    No servidor fica só este hash: se o banco vazar, ninguém usa o que
+    vazou.
+    """
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def verify_secret(value: str, expected_hash: str) -> bool:
+    return hmac.compare_digest(hash_secret(value), expected_hash)
+
+
 class SessionSigner:
     def __init__(self, secret: str, ttl_seconds: int):
         self._key = secret.encode()

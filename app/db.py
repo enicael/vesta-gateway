@@ -62,7 +62,11 @@ CREATE TABLE IF NOT EXISTS commands (
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    final_at INTEGER
+    final_at INTEGER,
+    source TEXT NOT NULL DEFAULT 'portal',
+    credential_id TEXT,
+    requested_by TEXT,
+    idempotency_key TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_commands_device_created
@@ -79,6 +83,40 @@ CREATE TABLE IF NOT EXISTS command_events (
 
 CREATE INDEX IF NOT EXISTS idx_command_events_command
     ON command_events(command_id, id);
+
+-- Frente 2: API autenticada do Muse. O código de vínculo é curto, de
+-- uso único e validade de minutos; a credencial é própria da casa e do
+-- usuário, com escopo fechado. Dos dois, o servidor guarda só o hash —
+-- o valor aparece uma única vez para quem vincula.
+CREATE TABLE IF NOT EXISTS muse_link_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    device_pk INTEGER NOT NULL REFERENCES devices(id),
+    device_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER,
+    credential_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS muse_credentials (
+    public_id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    device_pk INTEGER NOT NULL REFERENCES devices(id),
+    device_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    scope_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_muse_credentials_owner
+    ON muse_credentials(owner_id, created_at DESC);
 """
 
 
@@ -110,7 +148,17 @@ class Database:
             # Etapa 4: ação tipada (wake, up, select, ...). Etapa 5:
             # aplicativo tipado do device.app.open (prime-video, paramount).
             # Etapa 6: mídia tipada do device.media (demo-video, ...).
-            "commands": (("action", "TEXT"), ("app", "TEXT"), ("media", "TEXT")),
+            # Frente 2: origem do comando (portal ou API do Muse), quem
+            # pediu e chave de idempotência da chamada da API.
+            "commands": (
+                ("action", "TEXT"),
+                ("app", "TEXT"),
+                ("media", "TEXT"),
+                ("source", "TEXT NOT NULL DEFAULT 'portal'"),
+                ("credential_id", "TEXT"),
+                ("requested_by", "TEXT"),
+                ("idempotency_key", "TEXT"),
+            ),
         }
         for table, columns in additions.items():
             existing = {
@@ -123,6 +171,15 @@ class Database:
                     self._conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {column} {kind}"
                     )
+        # Idempotência da API: a mesma chave, na mesma credencial, nunca
+        # executa duas vezes. Índice parcial, depois das colunas novas.
+        self._conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_commands_idempotency
+            ON commands(credential_id, idempotency_key)
+            WHERE credential_id IS NOT NULL AND idempotency_key IS NOT NULL
+            """
+        )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
